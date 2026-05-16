@@ -2,7 +2,7 @@
   "name": "match3-competitive",
   "private": true,
   "workspaces": [
-    "packages/shared-js",
-    "apps/backend"
+    "shared-js",
+    "backend"
   ]
 }

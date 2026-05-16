@@ -11,21 +11,23 @@ WORKDIR /app
 
 # Install workspace deps once. shared-js + backend share the root
 # package-lock.json via npm workspaces.
-COPY package.json package-lock.json ./
-COPY packages/shared-js/package.json packages/shared-js/
-COPY apps/backend/package.json apps/backend/
+# be/package.json workspaces are ["shared-js", "backend"], so files must
+# land at /app/shared-js/ and /app/backend/ to match.
+COPY be/package.json be/package-lock.json ./
+COPY be/shared-js/package.json shared-js/
+COPY be/backend/package.json backend/
 RUN npm ci
 
 # Source for active JS workspaces.
-COPY packages/shared-js/  packages/shared-js/
-COPY apps/backend/        apps/backend/
-COPY specification/       specification/
+COPY be/shared-js/  shared-js/
+COPY be/backend/    backend/
+COPY specification/ specification/
 
 # shared-js must be compiled to dist/ before the backend integration tests
 # run — backend imports from @match3/shared-js's compiled output.
-RUN npm --prefix packages/shared-js run build
+RUN npm --prefix shared-js run build
 
-COPY ops/test/run-tests.sh /usr/local/bin/run-tests.sh
+COPY be/ops/test/run-tests.sh /usr/local/bin/run-tests.sh
 RUN chmod +x /usr/local/bin/run-tests.sh
 
 CMD ["/usr/local/bin/run-tests.sh"]

@@ -60,16 +60,16 @@ Server config: see [ops/runbook.md § Environment variables](runbook.md#environm
 | T-v1.0-06 | App Store production submission | Promote TestFlight → production track once review passes |
 | T-v1.0-07 | Play Console production submission | Promote closed → production track once review passes |
 
-[apps/frontend/docs/app-store-review.md](../apps/frontend/docs/app-store-review.md) tracks each guideline self-review (4.2 / 4.8 / 5.1.1(v)). Fill in the Artefact column as each H-task lands.
+[fe/docs/app-store-review.md](../fe/docs/app-store-review.md) tracks each guideline self-review (4.2 / 4.8 / 5.1.1(v)). Fill in the Artefact column as each H-task lands.
 
 ### 4. Device + browser verification (v0.6-I01..I04, v0.7-08..12)
 
 | Task | What | Owner action |
 |---|---|---|
 | T-v0.6-I01 / T-v0.9-F03 | Three-target board-authority assertion | Run fixed local and online sequences on iOS + Android + Flutter Web; final flat board table/version matches the authoritative source |
-| T-v0.6-I03 | Flutter Web cold-load measurement | Lighthouse + manual timing; record in [apps/frontend/docs/cold-load.md](../apps/frontend/docs/cold-load.md) |
-| T-v0.6-I04 | Cross-device rejoin E2E | Start match on phone → resume on laptop; record in apps/frontend/docs/ |
-| T-v0.7-08 | Browser matrix (Chrome / FF / Safari / mobile) | Fill [apps/frontend/docs/platform-matrix.md](../apps/frontend/docs/platform-matrix.md) |
+| T-v0.6-I03 | Flutter Web cold-load measurement | Lighthouse + manual timing; record in [fe/docs/cold-load.md](../fe/docs/cold-load.md) |
+| T-v0.6-I04 | Cross-device rejoin E2E | Start match on phone → resume on laptop; record in fe/docs/ |
+| T-v0.7-08 | Browser matrix (Chrome / FF / Safari / mobile) | Fill [fe/docs/platform-matrix.md](../fe/docs/platform-matrix.md) |
 | T-v0.7-09 | Physical iOS device pass | At minimum supported iOS — full sign-in / play / rejoin loop |
 | T-v0.7-10 | Physical Android device pass | At minimum supported Android — same |
 | T-v0.7-11 | NFR-12(a) first-launch timing (≤ 20 s median) | 5 cold runs per target |
@@ -79,8 +79,8 @@ Server config: see [ops/runbook.md § Environment variables](runbook.md#environm
 
 | Task | What | Owner action |
 |---|---|---|
-| T-v0.7-07 / T-v0.9-F03 | Tile-art colour-blindness audit | Re-run the audit against the Flutter-native tile renderer; archive the updated evidence under `apps/frontend/docs/` |
-| T-v0.7-13 | External reviewer signoff on NFR-7/8/9/10 | Engage an a11y reviewer; archive their report in `apps/frontend/docs/a11y-review/` |
+| T-v0.7-07 / T-v0.9-F03 | Tile-art colour-blindness audit | Re-run the audit against the Flutter-native tile renderer; archive the updated evidence under `fe/docs/` |
+| T-v0.7-13 | External reviewer signoff on NFR-7/8/9/10 | Engage an a11y reviewer; archive their report in `fe/docs/a11y-review/` |
 
 ### 6. Load & soak (v1.0-10..12)
 
