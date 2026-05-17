@@ -5,8 +5,8 @@
  * `CHARACTERS` literal below. Nothing else in the engine, server, or HUD
  * needs to change (CR-2).
  */
-import type { CharacterDef } from "./CharacterDef.js";
-import { CAT } from "./cat.js";
+import type { CharacterDef } from "./CharacterDef";
+import { CAT } from "./cat";
 
 export const DEFAULT_CHARACTER_ID = "cat";
 

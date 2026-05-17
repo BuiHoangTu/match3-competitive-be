@@ -1,9 +1,8 @@
 /**
  * Character & skill schema (CR-2, CR-3).
  *
- * Pure data types — no Phaser, no Node, no runtime dependencies. Imported by
- * both the backend (authoritative damage / mana / turn resolution) and the
- * game-view (HUD affordances, target picking).
+ * Pure data types — no Node, no runtime dependencies. Used by the backend
+ * for authoritative damage / mana / turn resolution.
  *
  * A skill is a list of composable effects applied in declared order. Adding a
  * new skill = listing its effects. Adding a new effect family = one

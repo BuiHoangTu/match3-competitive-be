@@ -6,7 +6,7 @@
  * default selection. Skills exactly match CR-4(a/b/c), expressed as
  * composable effect lists per the new CR-3 schema.
  */
-import type { CharacterDef } from "./CharacterDef.js";
+import type { CharacterDef } from "./CharacterDef";
 
 export const CAT: CharacterDef = {
   id: "cat",

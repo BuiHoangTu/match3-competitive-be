@@ -30,7 +30,7 @@ export function createRng(seed: number): () => number {
  * Used by the server-authoritative PvP path so each Room can persist its RNG
  * position and resume from a snapshot on rejoin.
  *
- * Existing createRng callers (game-view, BotPlayer) are unchanged.
+ * Existing createRng callers (BotPlayer) are unchanged.
  */
 export function createStatefulRng(initialState: number): {
   next: () => number;

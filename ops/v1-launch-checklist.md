@@ -1,12 +1,11 @@
 # v1.0 Launch Checklist
 
-State as of 2026-05-11. This checklist is temporarily **blocked by v0.9**: the product is pivoting from the Flutter-shell-plus-Phaser runtime to a full Flutter game client with a pure Dart game library and server-authored board-delta protocol. Complete [T-v0.9-A01..F03](../specification/implementation-plan.md#v09--flutter-native-game-client--board-delta-protocol-todo) before treating the launch checklist as code-complete again.
+State as of 2026-05-17. v0.9 Flutter-native gameplay migration is complete.
 
-## What's done in code before the v0.9 pivot
+## What's done in code (v0.9 complete)
 
-- Docker npm tests now cover active shared-js + backend suites only; the
-  historical game-view suite is no longer part of required product checks.
-- Legacy bridge contract/transports were removed from the Flutter runtime path in v0.9.
+- Phaser/game-view removed. Flutter-native game UI + Dart game_core.
+- Docker npm tests cover active shared-js + backend suites only.
 - Identity flow: handshake room-token verification, HTTP `/matchmaking/{join,resume}`, `/account/delete`, `/user/history`.
 - Local-account auth (username + password) — coexists with future SSO.
 - Persistence: `users`, `match_history`, deletion + tombstone, DB-outage buffering.
@@ -96,9 +95,9 @@ These don't gate the launch but are quick wins worth considering before/after v1
 
 - **T-v0.6-G04 / T-v0.9-F03** — Cross-device rejoin E2E test in CI. v0.9 should assert flat board table/version restore, not seed/move replay.
 - **T-v0.6-I02** — Token-refresh-while-connected integration test. The protocol is in place (D06 + B10 + C06); just needs a scripted run with short TTL.
-- **T-v0.6-I05** — Account-deletion CI integration test exists in `apps/backend/src/__tests__/account_deletion.test.ts`; it only runs when `DATABASE_URL` is set. Add a CI job that brings up postgres and runs it.
+- **T-v0.6-I05** — Account-deletion CI integration test exists in `be/backend/src/__tests__/account_deletion.test.ts`; it only runs when `DATABASE_URL` is set. Add a CI job that brings up postgres and runs it.
 - Wire `metrics.emitJsonLine` to a periodic interval or `/metrics` endpoint so an exporter can scrape it.
-- Replace `bridge_error_count` with a v0.9-relevant online-client/socket metric once the bridge is gone.
+- Consider renaming `bridge_error_count` to `socket_error_count` for clarity.
 
 ## Estimated wall-clock to v1.0 from here
 

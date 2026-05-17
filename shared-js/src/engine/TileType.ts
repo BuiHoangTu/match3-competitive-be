@@ -1,12 +1,11 @@
 /**
  * Tile type taxonomy for the player-stats system.
  *
- * IMPORTANT — these symbol indices MUST stay in lockstep with
- * `TILE_TEXTURE_KEYS` in `packages/game-view/src/rendering/TileSpritePool.ts`
- * (currently: attack, energy, exp, food, heal). The engine emits these raw
- * integers directly into board grids; the renderer maps them to sprite
- * textures by index, and the stats system maps them to gameplay effects.
- * If you reorder one, you MUST reorder the other.
+ * IMPORTANT — these symbol indices MUST stay in lockstep with the Flutter
+ * client's sprite mapping (currently: attack, energy, exp, food, heal). The
+ * engine emits these raw integers directly into board grids; the renderer
+ * maps them to sprite textures by index, and the stats system maps them to
+ * gameplay effects. If you reorder one, you MUST reorder the other.
  */
 
 export const TileType = {
