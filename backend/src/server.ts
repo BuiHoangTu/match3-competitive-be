@@ -12,6 +12,7 @@ import { RootSeedSource } from "./lib/RootSeedSource";
 import { createMatchmakingHttpHandler } from "./matchmakingHttp";
 import { registerHandshake } from "./handshake";
 import { registerConnectionHandler } from "./handlers/connection";
+import { registerMatchmakingSocketHandlers } from "./handlers/matchmakingSocket";
 import {
   IDLE_MATCH_TIMEOUT_MS,
   IDLE_SWEEP_INTERVAL_MS,
@@ -102,6 +103,20 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
   });
   idleSweeper.start(IDLE_MATCH_TIMEOUT_MS, IDLE_SWEEP_INTERVAL_MS);
 
+  // Matchmaking socket registry — userId → emit function.
+  // Shared between the HTTP handler (emits match_ready on pairing) and the
+  // matchmaking socket handler (populates on connection).
+  const matchSocketRegistry = new Map<string, { emit: (event: string, data: unknown) => void }>();
+
+  // /matchmaking namespace — lightweight socket for matchmaking notifications.
+  // Uses session-token auth (not room-token).
+  const mmNamespace = io.of("/matchmaking");
+  registerMatchmakingSocketHandlers(mmNamespace, {
+    matchmaking,
+    roomManager,
+    matchSocketRegistry,
+  });
+
   // T-v0.6-D09, D10 — attach HTTP matchmaking endpoints to the same httpServer.
   const matchmakingHttp = createMatchmakingHttpHandler({
     roomManager,
@@ -109,6 +124,7 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
     persistence,
     localAccounts: opts.localAccounts,
     isSocketConnected: (socketId) => io.sockets.sockets.has(socketId),
+    matchSocketRegistry,
   });
   httpServer.on("request", (req, res) => {
     const url = req.url ?? "";

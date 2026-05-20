@@ -19,6 +19,7 @@ import { BOARD_HEIGHT, BOARD_WIDTH } from "@match3/shared-js/engine/Board";
 import { findMatches } from "@match3/shared-js/engine/MatchEngine";
 import { DEFAULTS } from "@match3/shared-js/engine/PlayerStats";
 import type { MatchFoundPayload } from "@match3/shared-js/protocol";
+import { joinViaMatchmaking } from "./matchTestHelper";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -29,7 +30,7 @@ interface TestServer {
 
 async function startTestServer(): Promise<TestServer> {
   const handle = await new Promise<ServerHandle>((resolve) => {
-    const h = createMatch3Server();
+    const h = createMatch3Server({ botWaitMs: 50 });
     h.httpServer.listen(0, () => resolve(h));
   });
   const port = (handle.httpServer.address() as AddressInfo).port;
@@ -40,20 +41,7 @@ async function joinAndConnect(
   url: string,
   userId: string
 ): Promise<{ socket: ClientSocket; roomToken: string }> {
-  const session = signSession({ userId }).token;
-  const res = await fetch(`${url}/matchmaking/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
-    body: JSON.stringify({ mode: "turn_based" }),
-  });
-  if (!res.ok) throw new Error(`matchmaking/join failed: ${res.status}`);
-  const { roomToken } = (await res.json()) as { roomToken: string };
-  const socket = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: roomToken },
-  });
-  return { socket, roomToken };
+  return joinViaMatchmaking(url, userId, "turn_based");
 }
 
 function waitForEvent<T>(socket: ClientSocket, event: string, timeoutMs = 5000): Promise<T> {
@@ -99,6 +87,8 @@ function findMatchingSwap(grid: number[][]): { r1: number; c1: number; r2: numbe
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe("playerStates integration", () => {
+  // These tests use the full matchmaking flow (socket + HTTP), which takes longer.
+  // Override the default 5000ms test timeout.
   const servers: TestServer[] = [];
   const sockets: ClientSocket[] = [];
 
@@ -132,7 +122,7 @@ describe("playerStates integration", () => {
     return { srv, sockA, sockB, mA, mB };
   }
 
-  it("turn_changed includes full PlayerStats for both players with valid ranges", async () => {
+  it("turn_changed includes full PlayerStats for both players with valid ranges", { timeout: 15000 }, async () => {
     const { sockA, sockB, mA } = await setup();
     const firstPlayerSocket = mA.firstPlayerId === mA.myPlayerId ? sockA : sockB;
     const swap = findMatchingSwap(gridFromFlatBoard(mA));
@@ -176,7 +166,7 @@ describe("playerStates integration", () => {
     }
   });
 
-  it("game_over from forfeit includes loserId, loserReason, and playerStates", async () => {
+  it("game_over from forfeit includes loserId, loserReason, and playerStates", { timeout: 15000 }, async () => {
     const { sockA, sockB, mA } = await setup();
     const firstPlayerSocket = mA.firstPlayerId === mA.myPlayerId ? sockA : sockB;
 
@@ -196,7 +186,7 @@ describe("playerStates integration", () => {
     expect(typeof gameOver.playerStates).toBe("object");
   });
 
-  it("rejoin_ok has playerStates with correct defaults", async () => {
+  it("rejoin_ok has playerStates with correct defaults", { timeout: 15000 }, async () => {
     const srv = await startTestServer();
     servers.push(srv);
 

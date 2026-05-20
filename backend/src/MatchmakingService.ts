@@ -14,16 +14,31 @@ export interface MatchmakingResult {
   opponent: { userId: string } | null;
 }
 
+/** Info emitted to the client when pairing succeeds (before character confirm). */
+export interface PairedInfo {
+  mode: MatchmakingMode;
+  opponent: { userId: string } | null;
+}
+
+/** Stored after pairing, before character confirmation. */
+interface PairedUser {
+  room: Room;
+  slot: 0 | 1;
+  mode: MatchmakingMode;
+  opponent: { userId: string } | null;
+}
+
 interface Pending {
   userId: string;
   mode: MatchmakingMode;
-  resolve: (result: MatchmakingResult) => void;
-  reject: (err: Error) => void;
+  onPaired: (info: PairedInfo) => void;
   botTimer: ReturnType<typeof setTimeout> | null;
 }
 
 export class MatchmakingService {
   private waiting: Map<MatchmakingMode, Pending[]> = new Map();
+  /** userId → paired room info, awaiting character confirmation. */
+  private paired: Map<string, PairedUser> = new Map();
 
   constructor(
     private roomManager: RoomManager,
@@ -33,72 +48,71 @@ export class MatchmakingService {
   ) {}
 
   /**
-   * Enqueue a matchmaking request. Resolves when paired with a human (another
-   * waiting request for the same mode) or when the bot fallback timer fires.
+   * Enqueue a matchmaking request. Calls onPaired when paired.
+   * Non-blocking: returns immediately.
    *
-   * Idempotent per userId: if the user already has a pending request in any
-   * mode's queue, the call rejects with `ALREADY_QUEUED` so duplicate taps
-   * (or a buggy client) can't enqueue the same user twice and end up paired
-   * against themselves.
+   * The onPaired callback receives PairedInfo (opponent + mode) but NOT a
+   * room token — the token is issued later via confirm().
    *
-   * T-v0.6-D09.
+   * Throws ALREADY_QUEUED if already pending or paired.
    */
-  join(userId: string, mode: MatchmakingMode): Promise<MatchmakingResult> {
-    return new Promise<MatchmakingResult>((resolve, reject) => {
-      // Idempotency: refuse if this user is already pending in any queue.
-      for (const q of this.waiting.values()) {
-        if (q.some((p) => p.userId === userId)) {
-          reject(new Error("ALREADY_QUEUED"));
-          return;
-        }
+  join(
+    userId: string,
+    mode: MatchmakingMode,
+    onPaired: (info: PairedInfo) => void
+  ): void {
+    for (const q of this.waiting.values()) {
+      if (q.some((p) => p.userId === userId)) {
+        throw new Error("ALREADY_QUEUED");
       }
+    }
+    if (this.paired.has(userId)) {
+      throw new Error("ALREADY_QUEUED");
+    }
 
-      const queue = this.waiting.get(mode) ?? [];
-
-      // Pair with the oldest waiter for the same mode, if any.
-      const partner = queue.shift();
-      if (partner) {
-        if (partner.botTimer) clearTimeout(partner.botTimer);
-        this.waiting.set(mode, queue);
-        const { partnerResult, selfResult } = this.createHumanMatch(
-          partner.userId,
-          userId,
-          mode
-        );
-        partner.resolve(partnerResult);
-        resolve(selfResult);
-        return;
-      }
-
-      // No partner available — enqueue and fall back to a server bot after
-      // BOT_WAIT_MS. Bot fallback preserves the requested mode: turn_based bots
-      // run through the same authoritative judge as human opponents, while pve
-      // bots keep the legacy relay path.
-      const pending: Pending = {
-        userId,
-        mode,
-        resolve,
-        reject,
-        botTimer: null,
-      };
-      queue.push(pending);
+    const queue = this.waiting.get(mode) ?? [];
+    const partner = queue.shift();
+    if (partner) {
+      if (partner.botTimer) clearTimeout(partner.botTimer);
       this.waiting.set(mode, queue);
+      this._pairPlayers(partner.userId, partner.onPaired, userId, onPaired, mode);
+      return;
+    }
 
-      pending.botTimer = setTimeout(() => {
-        const currentQueue = this.waiting.get(mode) ?? [];
-        const idx = currentQueue.indexOf(pending);
-        if (idx === -1) return; // already paired
-        currentQueue.splice(idx, 1);
-        this.waiting.set(mode, currentQueue);
-        const result = this.createBotMatch(userId, mode);
-        resolve(result);
-      }, this.botWaitMs);
-    });
+    const pending: Pending = { userId, mode, onPaired, botTimer: null };
+    queue.push(pending);
+    this.waiting.set(mode, queue);
+
+    pending.botTimer = setTimeout(() => {
+      const currentQueue = this.waiting.get(mode) ?? [];
+      const idx = currentQueue.indexOf(pending);
+      if (idx === -1) return;
+      currentQueue.splice(idx, 1);
+      this.waiting.set(mode, currentQueue);
+      this._pairWithBot(userId, onPaired, mode);
+    }, this.botWaitMs);
   }
 
   /**
-   * Remove any pending matchmaking request for a userId. Used when the client
-   * cancels or disconnects before a match is found.
+   * Confirm character selection and issue a room token.
+   * Called after the client picks a character (or auto-selects on timeout).
+   */
+  confirm(
+    userId: string,
+    characterId: string
+  ): MatchmakingResult | { error: "not_paired" } {
+    const info = this.paired.get(userId);
+    if (!info) return { error: "not_paired" };
+
+    this.paired.delete(userId);
+    // TODO: store characterId per-player when roster expands beyond cat.
+    // For now all players use "cat".
+
+    return this._signForSlot(info.room, info.slot, info.mode, info.opponent);
+  }
+
+  /**
+   * Remove any pending matchmaking request for a userId.
    */
   cancel(userId: string): boolean {
     for (const [mode, queue] of this.waiting) {
@@ -106,16 +120,19 @@ export class MatchmakingService {
       if (idx === -1) continue;
       const [pending] = queue.splice(idx, 1);
       if (pending.botTimer) clearTimeout(pending.botTimer);
-      pending.reject(new Error("matchmaking_cancelled"));
       this.waiting.set(mode, queue);
+      return true;
+    }
+    if (this.paired.has(userId)) {
+      this.paired.delete(userId);
       return true;
     }
     return false;
   }
 
   /**
-   * Issue a fresh room token for an existing room slot. Used by the resume
-   * endpoint (T-v0.6-D10).
+   * Issue a fresh room token for an existing room slot.
+   * Used by the resume endpoint (T-v0.6-D10).
    */
   resume(
     userId: string,
@@ -128,7 +145,7 @@ export class MatchmakingService {
     if (slot === -1) return { error: "forbidden" };
     const opponentSlot = slot === 0 ? 1 : 0;
     const opponentUserId = room.userIds[opponentSlot];
-    return this.signForSlot(
+    return this._signForSlot(
       room,
       slot as 0 | 1,
       room.gameMode,
@@ -136,45 +153,62 @@ export class MatchmakingService {
     );
   }
 
-  /** Current number of waiters for a mode (observability / tests). */
+  isQueued(userId: string): boolean {
+    for (const q of this.waiting.values()) {
+      if (q.some((p) => p.userId === userId)) return true;
+    }
+    return this.paired.has(userId);
+  }
+
   waitingCount(mode: MatchmakingMode): number {
     return (this.waiting.get(mode) ?? []).length;
   }
 
-  /** Dispose all pending timers — useful for test cleanup. */
   shutdown(): void {
     for (const queue of this.waiting.values()) {
       for (const pending of queue) {
         if (pending.botTimer) clearTimeout(pending.botTimer);
-        pending.reject(new Error("shutdown"));
       }
     }
     this.waiting.clear();
+    this.paired.clear();
   }
 
   // ───────────────────────────────────────────────────────────────────────────
   // Internal helpers
   // ───────────────────────────────────────────────────────────────────────────
 
-  private createHumanMatch(
-    userIdSlot0: string,
-    userIdSlot1: string,
+  private _pairPlayers(
+    userId0: string,
+    onPaired0: (info: PairedInfo) => void,
+    userId1: string,
+    onPaired1: (info: PairedInfo) => void,
     mode: MatchmakingMode
-  ): { partnerResult: MatchmakingResult; selfResult: MatchmakingResult } {
+  ): void {
     const roomMode = mode === "turn_based" ? "turn_based" : "pve";
-    const room = this.roomManager.createRoomForMatch(userIdSlot0, userIdSlot1, roomMode);
-    const partnerResult = this.signForSlot(room, 0, mode, { userId: userIdSlot1 });
-    const selfResult = this.signForSlot(room, 1, mode, { userId: userIdSlot0 });
-    return { partnerResult, selfResult };
+    const room = this.roomManager.createRoomForMatch(userId0, userId1, roomMode);
+
+    this.paired.set(userId0, { room, slot: 0, mode, opponent: { userId: userId1 } });
+    this.paired.set(userId1, { room, slot: 1, mode, opponent: { userId: userId0 } });
+
+    onPaired0({ mode, opponent: { userId: userId1 } });
+    onPaired1({ mode, opponent: { userId: userId0 } });
   }
 
-  private createBotMatch(userId: string, mode: MatchmakingMode): MatchmakingResult {
+  private _pairWithBot(
+    userId: string,
+    onPaired: (info: PairedInfo) => void,
+    mode: MatchmakingMode
+  ): void {
     const room = this.roomManager.createRoomForMatch(userId, BOT_USER_ID, mode);
     if (this.botManager && room.gameMode === "pve") this.botManager.setup(room.id);
-    return this.signForSlot(room, 0, mode, { userId: BOT_USER_ID });
+
+    this.paired.set(userId, { room, slot: 0, mode, opponent: { userId: BOT_USER_ID } });
+
+    onPaired({ mode, opponent: { userId: BOT_USER_ID } });
   }
 
-  private signForSlot(
+  private _signForSlot(
     room: Room,
     slot: 0 | 1,
     mode: MatchmakingMode,

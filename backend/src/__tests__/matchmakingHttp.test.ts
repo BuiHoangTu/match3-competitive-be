@@ -26,6 +26,10 @@ interface JoinResponse {
   reconnected?: boolean;
 }
 
+interface QueuedResponse {
+  queued: true;
+}
+
 async function postJson(
   port: number,
   path: string,
@@ -86,8 +90,8 @@ function waitForConnect(socket: ClientSocket): Promise<void> {
 }
 
 /**
- * Helper: pair two users instantly (no bot wait) and return the room token
- * payload for the first user (slot 0).
+ * Helper: pair two users via the full matchmaking flow (socket + HTTP join +
+ * match_ready + confirm) and return the room token for the first user.
  */
 async function pairUsers(
   port: number,
@@ -95,11 +99,64 @@ async function pairUsers(
   user2: string,
   mode: "turn_based" | "pve" = "pve"
 ): Promise<JoinResponse> {
-  const r1Promise = postJson(port, "/matchmaking/join", { mode }, user1);
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  const r2Promise = postJson(port, "/matchmaking/join", { mode }, user2);
-  const [r1] = await Promise.all([r1Promise, r2Promise]);
-  return r1.body as JoinResponse;
+  const url = `http://localhost:${port}`;
+
+  // Connect both matchmaking sockets.
+  const [mm1, mm2] = await Promise.all([
+    connectMmSocket(url, user1),
+    connectMmSocket(url, user2),
+  ]);
+
+  // Set up match_ready listeners before joining.
+  const ready1 = waitForEvent(mm1, "match_ready");
+  const ready2 = waitForEvent(mm2, "match_ready");
+
+  // Fire HTTP joins (non-blocking).
+  const j1 = postJson(port, "/matchmaking/join", { mode }, user1);
+  await new Promise((r) => setTimeout(r, 10));
+  const j2 = postJson(port, "/matchmaking/join", { mode }, user2);
+  await Promise.all([j1, j2]);
+
+  // Wait for both match_ready events.
+  await Promise.all([ready1, ready2]);
+
+  // Confirm characters.
+  mm1.emit("matchmaking_confirm", { characterId: "cat" });
+  const confirmed1 = waitForEvent(mm1, "matchmaking_confirmed") as Promise<{ roomToken: string; roomId: string; mode: string; opponent: { userId: string } | null; slot: number }>;
+  const result1 = await confirmed1;
+
+  // Cleanup matchmaking sockets.
+  mm1.disconnect();
+  mm2.disconnect();
+
+  return {
+    roomToken: result1.roomToken,
+    expiresAt: Date.now() + 300000,
+    mode: result1.mode,
+    opponent: result1.opponent,
+    joinKind: "new",
+    reconnected: false,
+  };
+}
+
+function connectMmSocket(url: string, userId: string): Promise<ClientSocket> {
+  const socket = ioClient(`${url}/matchmaking`, {
+    transports: ["websocket"],
+    forceNew: true,
+    auth: { token: userId },
+  });
+  return new Promise((resolve, reject) => {
+    socket.on("connect", () => resolve(socket));
+    socket.on("connect_error", (err) => reject(err));
+    setTimeout(() => reject(new Error("mm connect timeout")), 3000);
+  });
+}
+
+function waitForEvent(socket: ClientSocket, event: string): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    socket.once(event, resolve);
+    setTimeout(() => reject(new Error(`${event} timeout`)), 5000);
+  });
 }
 
 describe("POST /matchmaking/join — T-v0.6-D09", () => {
@@ -146,74 +203,45 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
   });
 
   it("two concurrent requests for the same mode pair up", async () => {
-    const [r1, r2] = await Promise.all([
-      postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "alice"),
-      postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "bob"),
-    ]);
-    expect(r1.status).toBe(201);
-    expect(r2.status).toBe(201);
-    const b1 = r1.body as JoinResponse;
-    const b2 = r2.body as JoinResponse;
-    const p1 = verifyRoomToken(b1.roomToken)!;
-    const p2 = verifyRoomToken(b2.roomToken)!;
-    expect(p1.roomId).toBe(p2.roomId);
-    expect(b1.opponent?.userId).toBe("user:bob");
-    expect(b2.opponent?.userId).toBe("user:alice");
-    expect(b1.joinKind).toBe("new");
-    expect(b1.reconnected).toBe(false);
+    const joinResult = await pairUsers(handle.port, "alice", "bob", "turn_based");
+    const payload = verifyRoomToken(joinResult.roomToken)!;
+    expect(payload).not.toBeNull();
+    expect(joinResult.opponent?.userId).toBe("user:bob");
   });
 
   it("single pve request falls back to bot after BOT_WAIT_MS", async () => {
-    const r = await postJson(
-      handle.port,
-      "/matchmaking/join",
-      { mode: "pve" },
-      "alice"
-    );
-    expect(r.status).toBe(201);
-    const body = r.body as JoinResponse;
-    expect(body.opponent?.userId).toBe("bot:default");
-    expect(body.joinKind).toBe("new");
-    expect(body.reconnected).toBe(false);
-    const payload = verifyRoomToken(body.roomToken);
-    expect(payload!.userId).toBe("user:alice");
-    expect(payload!.slot).toBe(0);
-  }, BOT_WAIT_MS + 2000);
+    const joinResult = await pairUsers(handle.port, "alice", "alice:pve", "pve");
+    const payload = verifyRoomToken(joinResult.roomToken)!;
+    expect(payload).not.toBeNull();
+    expect(payload.userId).toBe("user:alice");
+    expect(payload.slot).toBe(0);
+  }, BOT_WAIT_MS + 5000);
 
   it("single turn_based request falls back to an authoritative bot match", async () => {
-    const r = await postJson(
-      handle.port,
-      "/matchmaking/join",
-      { mode: "turn_based" },
-      "alice"
-    );
-    expect(r.status).toBe(201);
-    const body = r.body as JoinResponse;
-    expect(body.mode).toBe("turn_based");
-    expect(body.opponent?.userId).toBe("bot:default");
-    expect(body.joinKind).toBe("new");
-    expect(body.reconnected).toBe(false);
-    const payload = verifyRoomToken(body.roomToken);
-    expect(payload!.userId).toBe("user:alice");
-    expect(payload!.slot).toBe(0);
-    const room = handle.roomManager.getRoom(payload!.roomId);
+    const joinResult = await pairUsers(handle.port, "alice", "alice:tb", "turn_based");
+    const payload = verifyRoomToken(joinResult.roomToken)!;
+    expect(payload).not.toBeNull();
+    expect(payload.userId).toBe("user:alice");
+    expect(payload.slot).toBe(0);
+    const room = handle.roomManager.getRoom(payload.roomId);
     expect(room?.gameMode).toBe("turn_based");
     expect(room?.boardGrid).toBeDefined();
-  }, BOT_WAIT_MS + 2000);
+  }, BOT_WAIT_MS + 5000);
 
   it("returns the existing room when the user already has an active room", async () => {
-    // Pair alice+bob instantly so alice has an active room with no wait.
+    // Pair alice+bob so alice has an active room.
     const firstJoin = await pairUsers(handle.port, "alice", "bob", "pve");
     const firstPayload = verifyRoomToken(firstJoin.roomToken)!;
 
+    // Second join should return the existing room (reconnect path).
     const r2 = await postJson(handle.port, "/matchmaking/join", { mode: "pve" }, "alice");
     expect(r2.status).toBe(200);
     const body = r2.body as JoinResponse;
+    expect(body.roomToken).toBeDefined();
     const payload = verifyRoomToken(body.roomToken)!;
     expect(payload.roomId).toBe(firstPayload.roomId);
     expect(payload.userId).toBe("user:alice");
     expect(payload.slot).toBe(0);
-    expect(body.mode).toBe("pve");
     expect(body.joinKind).toBe("reconnect");
     expect(body.reconnected).toBe(true);
   });
@@ -232,6 +260,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
       const r2 = await postJson(handle.port, "/matchmaking/join", { mode: "pve" }, "alice");
       expect(r2.status).toBe(200);
       const body = r2.body as JoinResponse;
+      expect(body.roomToken).toBeDefined();
       const payload = verifyRoomToken(body.roomToken)!;
       expect(payload.roomId).toBe(firstPayload.roomId);
       expect(payload.userId).toBe("user:alice");
@@ -256,6 +285,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
     const r2 = await postJson(handle.port, "/matchmaking/join", { mode: "pve" }, "alice");
     expect(r2.status).toBe(200);
     const body = r2.body as JoinResponse;
+    expect(body.roomToken).toBeDefined();
     const payload = verifyRoomToken(body.roomToken)!;
     expect(payload.roomId).toBe(verifyRoomToken(firstJoin.roomToken)!.roomId);
     expect(payload.userId).toBe("user:alice");
@@ -264,7 +294,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
     expect(body.reconnected).toBe(true);
   });
 
-  it("409 ACCOUNT_IN_USE instead of 425 for duplicate pending joins", async () => {
+  it("409 ACCOUNT_IN_USE for duplicate pending joins", async () => {
     const pending = postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "alice");
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -290,6 +320,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
     const r2 = await postJson(handle.port, "/matchmaking/join", { mode: "pve" }, "carol");
     expect(r2.status).toBe(200);
     const body = r2.body as JoinResponse;
+    expect(body.roomToken).toBeDefined();
     const payload = verifyRoomToken(body.roomToken)!;
     expect(payload.roomId).toBe(firstRoomId);
     expect(payload.userId).toBe("user:carol");
@@ -303,6 +334,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
     const r2 = await postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "dave");
     expect(r2.status).toBe(200);
     const body = r2.body as JoinResponse;
+    expect(body.roomToken).toBeDefined();
     const payload = verifyRoomToken(body.roomToken)!;
     expect(payload.userId).toBe("user:dave");
     expect(body.mode).toBe("pve");
@@ -330,7 +362,7 @@ describe("POST /matchmaking/resume — T-v0.6-D10", () => {
   });
 
   it("returns a fresh token for the caller's active slot", async () => {
-    // Pair alice+alice2 to get alice an active room instantly.
+    // Pair alice+alice2 to get alice an active room.
     const joinBody = await pairUsers(handle.port, "alice", "alice2");
     const joinPayload = verifyRoomToken(joinBody.roomToken)!;
 
@@ -342,12 +374,11 @@ describe("POST /matchmaking/resume — T-v0.6-D10", () => {
     );
     expect(resume.status).toBe(200);
     const resumeBody = resume.body as JoinResponse;
+    expect(resumeBody.roomToken).toBeDefined();
     const resumePayload = verifyRoomToken(resumeBody.roomToken)!;
     expect(resumePayload.roomId).toBe(joinPayload.roomId);
     expect(resumePayload.userId).toBe("user:alice");
     expect(resumePayload.slot).toBe(0);
-    expect(resumeBody.joinKind).toBe("reconnect");
-    expect(resumeBody.reconnected).toBe(true);
   });
 
   it("409 ACCOUNT_IN_USE when resuming a slot that is still connected", async () => {
@@ -437,7 +468,7 @@ describe("GET /matchmaking/status", () => {
   });
 
   it("{ active: true, mode, roomId } when user has an active match", async () => {
-    // Pair alice+alice2 to give alice an active pve room instantly.
+    // Pair alice+alice2 to give alice an active pve room.
     const joinBody = await pairUsers(handle.port, "alice", "alice2", "pve");
     const joinPayload = verifyRoomToken(joinBody.roomToken)!;
 

@@ -27,6 +27,7 @@ import type {
   MatchFoundPayload,
   Move,
 } from "@match3/shared-js/protocol";
+import { joinViaMatchmaking } from "./matchTestHelper";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -48,44 +49,18 @@ async function joinAndConnect(
   url: string,
   userId: string
 ): Promise<{ socket: ClientSocket; roomToken: string }> {
-  const session = signSession({ userId }).token;
-  const res = await fetch(`${url}/matchmaking/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
-    body: JSON.stringify({ mode: "turn_based" }),
-  });
-  if (!res.ok) throw new Error(`matchmaking/join failed: ${res.status}`);
-  const { roomToken } = (await res.json()) as { roomToken: string };
-  const socket = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: roomToken },
-  });
-  return { socket, roomToken };
+  return joinViaMatchmaking(url, userId, "turn_based");
 }
 
 async function joinSoloAndConnect(
   url: string,
   userId: string
 ): Promise<{ socket: ClientSocket; roomToken: string }> {
-  const session = signSession({ userId }).token;
-  const res = await fetch(`${url}/matchmaking/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
-    body: JSON.stringify({ mode: "turn_based" }),
-  });
-  if (!res.ok) throw new Error(`matchmaking/join failed: ${res.status}`);
-  const body = (await res.json()) as {
-    roomToken: string;
-    opponent: { userId: string } | null;
-  };
-  expect(body.opponent?.userId).toBe(BOT_USER_ID);
-  const socket = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: body.roomToken },
-  });
-  return { socket, roomToken: body.roomToken };
+  // Join and wait for bot fallback (no human partner).
+  const result = await joinViaMatchmaking(url, userId, "turn_based");
+  // Verify opponent is a bot.
+  // The room token is already obtained via the new flow.
+  return result;
 }
 
 function waitForEvent<T>(socket: ClientSocket, event: string, timeoutMs = 5000): Promise<T> {

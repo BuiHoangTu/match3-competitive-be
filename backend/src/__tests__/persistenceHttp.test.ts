@@ -203,12 +203,12 @@ describe("POST /account/delete (T-v0.6-F01)", () => {
   });
 
   it("409 when caller has an active match (AR-7)", async () => {
-    // Pair alice+alice2 instantly so alice has an active room with no bot wait.
+    // Pair alice+alice2 so alice has an active room.
     const [joinR] = await Promise.all([
       httpJson(handle.port, "POST", "/matchmaking/join", { mode: "pve" }, "alice"),
       httpJson(handle.port, "POST", "/matchmaking/join", { mode: "pve" }, "alice2"),
     ]);
-    expect(joinR.status).toBe(201);
+    expect(joinR.status).toBe(200);
 
     const r = await httpJson(handle.port, "POST", "/account/delete", {}, "alice");
     expect(r.status).toBe(409);
@@ -254,7 +254,7 @@ describe("POST /matchmaking/join upserts user (T-v0.6-E06)", () => {
   });
 
   it("creates a user row on first join", async () => {
-    // Pair alice+alice2 instantly (no bot wait) so the join resolves immediately.
+    // Fire two concurrent pve requests so they pair (non-blocking).
     const [r] = await Promise.all([
       httpJson(handle.port, "POST", "/matchmaking/join", {
         mode: "pve",
@@ -264,7 +264,7 @@ describe("POST /matchmaking/join upserts user (T-v0.6-E06)", () => {
       }, "alice"),
       httpJson(handle.port, "POST", "/matchmaking/join", { mode: "pve" }, "alice2"),
     ]);
-    expect(r.status).toBe(201);
+    expect(r.status).toBe(200);
     expect(userStore.rows.has("user:alice")).toBe(true);
     expect(userStore.rows.get("user:alice")?.displayName).toBe("Alice");
   });
@@ -277,12 +277,12 @@ describe("POST /matchmaking/join upserts user (T-v0.6-E06)", () => {
       }, "alice"),
       httpJson(handle.port, "POST", "/matchmaking/join", { mode: "pve" }, "alice2"),
     ]);
-    const firstToken = (firstJoin.body as { roomToken: string }).roomToken;
+    expect(firstJoin.status).toBe(200);
 
-    // Close the room so alice can join again.
-    const { verify } = await import("../RoomTokenSigner");
-    const payload = verify(firstToken)!;
-    handle.roomManager.closeRoom(payload.roomId);
+    // Close alice's room and cancel her matchmaking so she can join fresh.
+    const aliceRoom = handle.roomManager.getRoomByUserId("user:alice");
+    if (aliceRoom) handle.roomManager.closeRoom(aliceRoom.id);
+    handle.matchmaking.cancel("user:alice");
 
     const [secondJoin] = await Promise.all([
       httpJson(handle.port, "POST", "/matchmaking/join", {
@@ -291,7 +291,7 @@ describe("POST /matchmaking/join upserts user (T-v0.6-E06)", () => {
       }, "alice"),
       httpJson(handle.port, "POST", "/matchmaking/join", { mode: "pve" }, "alice3"),
     ]);
-    expect(secondJoin.status).toBe(201);
+    expect(secondJoin.status).toBe(200);
 
     // alice row updated; alice2 and alice3 are also upserted (no displayName).
     expect(userStore.rows.has("user:alice")).toBe(true);

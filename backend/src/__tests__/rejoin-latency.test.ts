@@ -27,6 +27,7 @@ import type {
   MatchFoundPayload,
   Move,
 } from "@match3/shared-js/protocol";
+import { joinViaMatchmaking } from "./matchTestHelper";
 
 
 async function makeTestServer(): Promise<{ server: ServerHandle; url: string; port: number }> {
@@ -110,20 +111,19 @@ describe("T-v0.5-15 (v0.6) reconnect-to-resume via HTTP resume endpoint", () => 
       const { server, port } = await makeTestServer();
 
       try {
-        // 1. Join matchmaking (solo mode for simplicity)
-        const joinResp = await postJson(port, "/matchmaking/join", { mode: "pve" }, "alice");
-        expect(joinResp.status).toBe(201);
-        const { roomToken: token1 } = joinResp.body as { roomToken: string; expiresAt: number };
+        // 1. Join matchmaking via the new flow (socket + HTTP + confirm).
+        // Use "alice" as the session token (the external verifier maps it to "user:alice").
+        const { socket: client1, roomToken: token1 } = await joinViaMatchmaking(
+          `http://127.0.0.1:${port}`,
+          "alice",
+          "pve",
+          "cat",
+          10000,
+          "alice" // session token = raw userId (external verifier maps it)
+        );
         const payload1 = verifyRoomToken(token1);
         expect(payload1).not.toBeNull();
         const roomId = payload1!.roomId;
-
-        // 2. Connect with the room token — match_found fires.
-        const client1 = ioClient(`http://127.0.0.1:${port}`, {
-          transports: ["websocket"],
-          forceNew: true,
-          auth: { token: token1 },
-        });
 
         const matchPayload = await new Promise<MatchFoundPayload>((resolve, reject) => {
           client1.once("match_found", (d) => resolve(d as MatchFoundPayload));
@@ -197,18 +197,17 @@ describe("T-v0.5-15 (v0.6) reconnect-to-resume via HTTP resume endpoint", () => 
       const { server, port } = await makeTestServer();
 
       try {
-        const joinResp = await postJson(port, "/matchmaking/join", { mode: "pve" }, "bob");
-        expect(joinResp.status).toBe(201);
-        const { roomToken } = joinResp.body as { roomToken: string };
+        const { socket: client, roomToken } = await joinViaMatchmaking(
+          `http://127.0.0.1:${port}`,
+          "bob",
+          "pve",
+          "cat",
+          10000,
+          "bob" // session token = raw userId (external verifier maps it)
+        );
         const payload = verifyRoomToken(roomToken)!;
         const roomId = payload.roomId;
         const seed = server.roomManager.getRoom(roomId)!.seed;
-
-        const client = ioClient(`http://127.0.0.1:${port}`, {
-          transports: ["websocket"],
-          forceNew: true,
-          auth: { token: roomToken },
-        });
         await new Promise<MatchFoundPayload>((resolve, reject) => {
           client.once("match_found", (d) => resolve(d as MatchFoundPayload));
           client.once("connect_error", (e: Error) => reject(e));

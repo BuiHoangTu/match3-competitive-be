@@ -30,6 +30,7 @@ import type {
   MatchFoundPayload,
   TurnChangedPayload,
 } from "@match3/shared-js/protocol";
+import { joinViaMatchmaking } from "./matchTestHelper";
 
 export interface LatencyHarnessOptions {
   /** Simulated round-trip time in ms. Half applied per direction. */
@@ -149,42 +150,14 @@ export async function runLatencyHarness(
   const port = (server.httpServer.address() as AddressInfo).port;
   const url = `http://127.0.0.1:${port}`;
 
-  // Pair the two clients via the HTTP matchmaking endpoint.
-  const sessionA = signSession({ userId: "harness:A" }).token;
-  const sessionB = signSession({ userId: "harness:B" }).token;
-
-  async function joinTurnBased(sessionToken: string): Promise<{
-    roomToken: string;
-  }> {
-    const res = await fetch(`${url}/matchmaking/join`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${sessionToken}`,
-      },
-      body: JSON.stringify({ mode: "turn_based" }),
-    });
-    if (!res.ok) {
-      throw new Error(`matchmaking/join ${res.status}: ${await res.text()}`);
-    }
-    return res.json() as Promise<{ roomToken: string }>;
-  }
-  const [{ roomToken: tokenA }, { roomToken: tokenB }] = await Promise.all([
-    joinTurnBased(sessionA),
+  // Pair the two clients via the new matchmaking flow.
+  const [{ socket: rawA }, { socket: rawB }] = await Promise.all([
+    joinViaMatchmaking(url, "harness:A", "turn_based", "cat", matchmakeTimeoutMs),
     // Stagger the second call slightly so the first registers in the queue.
-    new Promise<void>((r) => setTimeout(r, 5)).then(() => joinTurnBased(sessionB)),
+    new Promise<void>((r) => setTimeout(r, 5)).then(() =>
+      joinViaMatchmaking(url, "harness:B", "turn_based", "cat", matchmakeTimeoutMs)
+    ),
   ]);
-
-  const rawA = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: tokenA },
-  });
-  const rawB = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: tokenB },
-  });
   const a = wrapWithLatency(rawA, rttMs);
   const b = wrapWithLatency(rawB, rttMs);
 

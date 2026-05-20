@@ -21,6 +21,7 @@ import { InMemoryMatchHistoryStore } from "../persistence/MatchHistoryStore";
 import type { PersistenceAdapter } from "../persistence/PersistenceAdapter";
 import { NullPersistenceAdapter } from "../persistence/PersistenceAdapter";
 import type { MatchFoundPayload } from "@match3/shared-js/protocol";
+import { joinViaMatchmaking } from "./matchTestHelper";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -48,20 +49,7 @@ async function joinPve(
   url: string,
   userId: string
 ): Promise<{ socket: ClientSocket; roomToken: string }> {
-  const session = signSession({ userId }).token;
-  const res = await fetch(`${url}/matchmaking/join`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session}` },
-    body: JSON.stringify({ mode: "pve" }),
-  });
-  if (!res.ok) throw new Error(`matchmaking/join failed: ${res.status} ${await res.text()}`);
-  const { roomToken } = (await res.json()) as { roomToken: string };
-  const socket = ioClient(url, {
-    transports: ["websocket"],
-    forceNew: true,
-    auth: { token: roomToken },
-  });
-  return { socket, roomToken };
+  return joinViaMatchmaking(url, userId, "pve");
 }
 
 function waitForEvent<T>(socket: ClientSocket, event: string, timeoutMs = 6000): Promise<T> {

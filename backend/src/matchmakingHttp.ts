@@ -48,6 +48,11 @@ export interface MatchmakingHttpDeps {
    * are wired. When omitted, those endpoints return 503 (auth unavailable).
    */
   localAccounts?: LocalAccountStore;
+  /**
+   * Registry of userId → Socket for matchmaking notifications.
+   * Populated by the matchmaking socket handler.
+   */
+  matchSocketRegistry?: Map<string, { emit: (event: string, data: unknown) => void }>;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -193,6 +198,10 @@ export function createMatchmakingHttpHandler(deps: MatchmakingHttpDeps) {
       await handleJoin(deps, userId, body, res);
       return;
     }
+    if (url === "/matchmaking/confirm") {
+      await handleConfirm(deps, userId, body, res);
+      return;
+    }
     if (url === "/matchmaking/resume") {
       await handleResume(deps, userId, body, res);
       return;
@@ -258,15 +267,15 @@ async function handleJoin(
   }
 
   try {
-    const result = await matchmaking.join(userId, mode);
-    sendJson(res, 201, {
-      roomToken: result.roomToken,
-      expiresAt: result.expiresAt,
-      mode: result.mode,
-      opponent: result.opponent,
-      joinKind: "new",
-      reconnected: false,
+    matchmaking.join(userId, mode, (info) => {
+      // onPaired callback — emit match_ready via socket if available.
+      const socket = deps.matchSocketRegistry?.get(userId);
+      if (socket) {
+        socket.emit("match_ready", { mode: info.mode, opponent: info.opponent });
+      }
     });
+    // Non-blocking: return immediately.
+    sendJson(res, 200, { queued: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === "ALREADY_QUEUED") {
@@ -278,6 +287,35 @@ async function handleJoin(
     }
     sendJson(res, 503, { code: "MATCHMAKING_FAILED", message: msg });
   }
+}
+
+async function handleConfirm(
+  deps: MatchmakingHttpDeps,
+  userId: string,
+  body: unknown,
+  res: ServerResponse
+): Promise<void> {
+  const { matchmaking } = deps;
+  const characterId = (body as { characterId?: unknown }).characterId;
+  if (typeof characterId !== "string" || !characterId) {
+    sendJson(res, 400, { code: "BAD_CHARACTER_ID" });
+    return;
+  }
+
+  const result = matchmaking.confirm(userId, characterId);
+  if ("error" in result) {
+    sendJson(res, 404, { code: "NOT_PAIRED", message: "No pending match to confirm" });
+    return;
+  }
+
+  sendJson(res, 200, {
+    roomToken: result.roomToken,
+    expiresAt: result.expiresAt,
+    roomId: result.roomId,
+    mode: result.mode,
+    opponent: result.opponent,
+    slot: result.slot,
+  });
 }
 
 async function handleResume(
@@ -362,6 +400,11 @@ async function handleStatus(
 
   const room = deps.roomManager.getRoomByUserId(userId);
   if (!room) {
+    // Also check if user is queued in matchmaking.
+    if (deps.matchmaking.isQueued(userId)) {
+      sendJson(res, 200, { active: false, queued: true });
+      return;
+    }
     sendJson(res, 200, { active: false });
     return;
   }

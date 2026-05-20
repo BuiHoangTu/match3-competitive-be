@@ -363,7 +363,7 @@ describe("session token works against /matchmaking/join", () => {
         password: "secret123",
       });
       const sessionToken = reg.body.sessionToken;
-      // Use two concurrent pve requests so they pair instantly (no bot wait).
+      // Fire two concurrent pve requests so they pair (non-blocking).
       const [join] = await Promise.all([
         fetch(`http://127.0.0.1:${port}/matchmaking/join`, {
           method: "POST",
@@ -373,7 +373,6 @@ describe("session token works against /matchmaking/join", () => {
           },
           body: JSON.stringify({ mode: "pve" }),
         }),
-        // Pair partner — use a fresh token so they don't collide in AR-7.
         fetch(`http://127.0.0.1:${port}/matchmaking/join`, {
           method: "POST",
           headers: {
@@ -383,9 +382,9 @@ describe("session token works against /matchmaking/join", () => {
           body: JSON.stringify({ mode: "pve" }),
         }),
       ]);
-      expect(join.status).toBe(201);
+      expect(join.status).toBe(200);
       const data = await join.json();
-      expect(data.roomToken).toMatch(/.+\..+/);
+      expect(data.queued).toBe(true);
     }, store);
   });
 });
