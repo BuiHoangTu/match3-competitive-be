@@ -37,6 +37,10 @@ import type {
   ResolvedStepWire,
   LoseReason,
 } from "@match3/shared-js/protocol";
+import { getCharacter } from "../character/registry";
+
+/** Number of distinct tile types (matches engine's NUM_SYMBOLS). */
+const NUM_SYMBOLS = 5;
 
 // ─── PlayerState (re-exported for SocketBridge / test imports) ───────────────
 
@@ -104,6 +108,20 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     durationMs: number;
     playerStates: { [playerId: string]: PlayerState };
   };
+  skill_resolved: {
+    roomId: string;
+    playerId: string;
+    skillId: string;
+    damageDealt: number;
+    healedAmount: number;
+    consumedTurn: boolean;
+    playerStates: { [playerId: string]: PlayerState };
+  };
+  skill_rejected: {
+    roomId: string;
+    playerId: string;
+    reason: string;
+  };
 }
 
 export interface MatchSnapshot {
@@ -128,6 +146,8 @@ interface MatchState {
   scores: { [playerId: string]: number };
   activePlayer: string;
   playerStates: { [playerId: string]: PlayerState };
+  /** Per-player character ID (socket ID → character ID). */
+  characterIds: { [playerId: string]: string };
   /** Wall-clock ms when startMatch was called. */
   startedAt: number;
   /** setInterval handle for the stamina tick. Cleared on cleanup. */
@@ -241,7 +261,8 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     roomId: string,
     playerIds: [string, string],
     originalSeed: number,
-    gameMode: string
+    gameMode: string,
+    characterIds?: { [playerId: string]: string }
   ): void {
     // Idempotent: no-op if already started (prevents double-init on reconnect).
     if (this.rooms.has(roomId)) return;
@@ -271,6 +292,10 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores,
       activePlayer,
       playerStates,
+      characterIds: characterIds ?? {
+        [playerIds[0]]: "cat",
+        [playerIds[1]]: "cat",
+      },
       startedAt: Date.now(),
       tickInterval,
     };
@@ -478,6 +503,290 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       serverReceivedAt,
       playerStates: this._copyPlayerStates(state),
     });
+  }
+
+  /**
+   * Validate and resolve a skill activation. Emits `skill_resolved` on
+   * success, or `skill_rejected` on any validation failure.
+   */
+  submitSkill(
+    roomId: string,
+    playerId: string,
+    skillId: string,
+    targetRow?: number,
+    targetCol?: number
+  ): void {
+    const state = this.rooms.get(roomId);
+    if (!state) return;
+
+    // Turn-order check
+    if (state.activePlayer !== playerId) {
+      this.emit("skill_rejected", { roomId, playerId, reason: "not_your_turn" });
+      return;
+    }
+
+    // Find the character + skill definition
+    const characterId = state.characterIds[playerId] ?? "cat";
+    let charDef;
+    try {
+      charDef = getCharacter(characterId);
+    } catch {
+      this.emit("skill_rejected", { roomId, playerId, reason: "unknown_character" });
+      return;
+    }
+    const skill = charDef.skills.find((s) => s.id === skillId);
+    if (!skill) {
+      this.emit("skill_rejected", { roomId, playerId, reason: "unknown_skill" });
+      return;
+    }
+
+    // Mana check
+    let casterStats = state.playerStates[playerId]!;
+    if (casterStats.mana < skill.manaCost) {
+      this.emit("skill_rejected", { roomId, playerId, reason: "insufficient_mana" });
+      return;
+    }
+
+    // Targeting validation
+    if (skill.targeting.kind === "single-tile") {
+      if (targetRow === undefined || targetCol === undefined) {
+        this.emit("skill_rejected", { roomId, playerId, reason: "target_required" });
+        return;
+      }
+      const h = state.boardGrid.length;
+      const w = state.boardGrid[0]?.length ?? 0;
+      if (targetRow < 0 || targetRow >= h || targetCol < 0 || targetCol >= w) {
+        this.emit("skill_rejected", { roomId, playerId, reason: "target_out_of_bounds" });
+        return;
+      }
+    }
+
+    // Deduct mana
+    casterStats = { ...casterStats, mana: casterStats.mana - skill.manaCost };
+
+    const opponentId = state.playerIds.find((p) => p !== playerId) ?? playerId;
+    let oppStats = state.playerStates[opponentId]!;
+    let totalDamage = 0;
+    let totalHealed = 0;
+
+    // Resolve effects in order
+    for (const effect of skill.effects) {
+      if (effect.kind === "stat-change") {
+        const targetStats = effect.target === "self" ? casterStats : oppStats;
+        const amount = this._resolveAmount(effect.amount, casterStats, totalDamage);
+        let newStats = { ...targetStats };
+
+        if (effect.op === "damage") {
+          newStats = {
+            ...newStats,
+            health: Math.max(0, newStats.health - amount),
+          };
+          if (effect.target === "opponent") totalDamage += amount;
+        } else {
+          newStats = {
+            ...newStats,
+            health: Math.min(newStats.maxHealth, newStats.health + amount),
+          };
+          if (effect.target === "self") totalHealed += amount;
+        }
+
+        if (effect.target === "self") {
+          casterStats = newStats;
+        } else {
+          oppStats = newStats;
+        }
+      } else if (effect.kind === "activate-tiles") {
+        // Activate tiles on the board (clear them, apply per-tile effects, cascade)
+        const selector = effect.selector;
+        let cellsToActivate: Array<{ row: number; col: number }> = [];
+        if (selector.kind === "target-cell" && targetRow !== undefined && targetCol !== undefined) {
+          cellsToActivate = [{ row: targetRow, col: targetCol }];
+        } else if (selector.kind === "all-board") {
+          cellsToActivate = this._allTilePositions(state);
+        } else if (selector.kind === "area-around-target" && targetRow !== undefined && targetCol !== undefined) {
+          const r = selector.radius;
+          for (let dr = -r; dr <= r; dr++) {
+            for (let dc = -r; dc <= r; dc++) {
+              const rr = targetRow + dr;
+              const cc = targetCol + dc;
+              if (rr >= 0 && rr < state.boardGrid.length && cc >= 0 && cc < (state.boardGrid[0]?.length ?? 0)) {
+                cellsToActivate.push({ row: rr, col: cc });
+              }
+            }
+          }
+        }
+        const activationResult = this._activateTiles(
+          state,
+          playerId,
+          opponentId,
+          casterStats,
+          oppStats,
+          cellsToActivate
+        );
+        casterStats = activationResult.casterStats;
+        oppStats = activationResult.oppStats;
+      }
+    }
+
+    // Persist stats
+    state.playerStates[playerId] = casterStats;
+    state.playerStates[opponentId] = oppStats;
+
+    this.emit("skill_resolved", {
+      roomId,
+      playerId,
+      skillId,
+      damageDealt: totalDamage,
+      healedAmount: totalHealed,
+      consumedTurn: skill.consumesTurn,
+      playerStates: this._copyPlayerStates(state),
+    });
+
+    // HP death check
+    if (isDead(oppStats)) {
+      this._endMatchByHp(roomId, opponentId);
+      return;
+    }
+    if (isDead(casterStats)) {
+      this._endMatchByHp(roomId, playerId);
+      return;
+    }
+
+    // Switch turn if skill consumes the turn
+    if (skill.consumesTurn) {
+      const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
+      state.activePlayer = nextPlayer;
+      this.emit("turn_changed", {
+        roomId,
+        activePlayer: nextPlayer,
+        serverReceivedAt: Date.now(),
+        playerStates: this._copyPlayerStates(state),
+      });
+    }
+  }
+
+  private _resolveAmount(
+    amountExpr: { kind: string; [k: string]: unknown },
+    casterStats: PlayerState,
+    damageDealtSoFar: number
+  ): number {
+    switch (amountExpr.kind) {
+      case "flat":
+        return (amountExpr as { kind: "flat"; value: number }).value;
+      case "atk-multiplier": {
+        const factor = (amountExpr as { kind: "atk-multiplier"; factor: number }).factor;
+        const levelScaling = 1 + 0.1 * casterStats.lv;
+        return Math.round(factor * casterStats.atk * levelScaling);
+      }
+      case "fraction-of-damage-dealt": {
+        const fraction = (amountExpr as { kind: "fraction-of-damage-dealt"; fraction: number }).fraction;
+        return Math.round(damageDealtSoFar * fraction);
+      }
+      default:
+        return 0;
+    }
+  }
+
+  private _allTilePositions(state: MatchState): Array<{ row: number; col: number }> {
+    const positions: Array<{ row: number; col: number }> = [];
+    for (let r = 0; r < state.boardGrid.length; r++) {
+      for (let c = 0; c < (state.boardGrid[0]?.length ?? 0); c++) {
+        positions.push({ row: r, col: c });
+      }
+    }
+    return positions;
+  }
+
+  /**
+   * Activate specific tiles on the board: clear them, apply per-tile effects,
+   * then apply gravity + refill + cascade. Mutates state.boardGrid in place.
+   */
+  private _activateTiles(
+    state: MatchState,
+    playerId: string,
+    opponentId: string,
+    casterStats: PlayerState,
+    oppStats: PlayerState,
+    cells: Array<{ row: number; col: number }>
+  ): { casterStats: PlayerState; oppStats: PlayerState } {
+    if (cells.length === 0) {
+      return { casterStats, oppStats };
+    }
+
+    // Count tile types from activated cells for per-tile effects
+    const activatedSymbols: Array<{ row: number; col: number; symbol: number }> = [];
+    for (const cell of cells) {
+      const symbol = state.boardGrid[cell.row]?.[cell.col] ?? -1;
+      if (symbol >= 0) {
+        activatedSymbols.push({ ...cell, symbol });
+        state.boardGrid[cell.row]![cell.col] = -1; // clear
+      }
+    }
+
+    // Apply per-tile effects (heal, mana, exp, food) from activated tiles
+    const counts = countTilesByType(activatedSymbols);
+    const tileResult = applyTileEffects(casterStats, oppStats, counts);
+    casterStats = tileResult.self;
+    oppStats = tileResult.opponent;
+
+    // After clearing, apply gravity + refill, then run cascade.
+    // resolveBoardAnimated starts by finding matches — if we just cleared
+    // tiles there may be no matches yet. So we first apply gravity + refill
+    // to get a playable board, then run the cascade loop on it.
+    const rng = createStatefulRng(state.rngState);
+
+    // Apply gravity: tiles fall into cleared positions
+    const height = state.boardGrid.length;
+    const width = state.boardGrid[0]?.length ?? 0;
+    for (let c = 0; c < width; c++) {
+      const colTiles: number[] = [];
+      for (let r = 0; r < height; r++) {
+        const t = state.boardGrid[r]![c]!;
+        if (t >= 0) colTiles.push(t);
+      }
+      // Fill from bottom
+      for (let r = height - 1; r >= 0; r--) {
+        const idx = colTiles.length - (height - r);
+        state.boardGrid[r]![c] = idx >= 0 ? colTiles[idx]! : -1;
+      }
+    }
+
+    // Refill empty cells with new tiles
+    for (let c = 0; c < width; c++) {
+      for (let r = height - 1; r >= 0; r--) {
+        if (state.boardGrid[r]![c] === -1) {
+          state.boardGrid[r]![c] = Math.floor(rng.next() * NUM_SYMBOLS);
+        }
+      }
+    }
+
+    // Now run the cascade loop (find matches → remove → gravity → refill → repeat)
+    const { grid: finalGrid, steps } = resolveBoardAnimated(state.boardGrid, rng.next);
+    state.boardGrid = finalGrid;
+    state.boardVersion += 1;
+    state.rngState = rng.state();
+
+    // Apply per-step tile effects from cascade matches
+    let damage = 0;
+    let healed = 0;
+    for (const step of steps) {
+      const removedCells = step.matches.flatMap((m) =>
+        m.cells.map(([row, col]) => ({
+          row,
+          col,
+          symbol: step.afterGravity[row]?.[col] ?? -1,
+        }))
+      );
+      const validCells = removedCells.filter((c) => c.symbol >= 0);
+      if (validCells.length > 0) {
+        const cascadeCounts = countTilesByType(validCells);
+        const cascadeResult = applyTileEffects(casterStats, oppStats, cascadeCounts);
+        casterStats = cascadeResult.self;
+        oppStats = cascadeResult.opponent;
+      }
+    }
+
+    return { casterStats, oppStats };
   }
 
   /**

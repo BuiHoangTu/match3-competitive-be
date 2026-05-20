@@ -111,6 +111,23 @@ export class SocketBridge {
   }
 
   /**
+   * Accepts a socket.io "skill" event and delegates to
+   * MatchEngineService.submitSkill for validation and resolution.
+   */
+  handleSkill(
+    socket: Socket,
+    data: { roomId: string; skillId: string; targetRow?: number; targetCol?: number }
+  ): void {
+    this.service.submitSkill(
+      data.roomId,
+      socket.id,
+      data.skillId,
+      data.targetRow,
+      data.targetCol
+    );
+  }
+
+  /**
    * Called by connection.ts after match_found to start the judge for a
    * turn_based room.
    */
@@ -118,9 +135,10 @@ export class SocketBridge {
     roomId: string,
     playerIds: [string, string],
     originalSeed: number,
-    gameMode: string
+    gameMode: string,
+    characterIds?: { [playerId: string]: string }
   ): void {
-    this.service.startMatch(roomId, playerIds, originalSeed, gameMode);
+    this.service.startMatch(roomId, playerIds, originalSeed, gameMode, characterIds);
   }
 
   replacePlayerId(roomId: string, oldPlayerId: string, newPlayerId: string): void {
@@ -277,6 +295,26 @@ export class SocketBridge {
         reason: loserId ? "time_up_or_forfeit" : "score",
         durationMs,
       });
+    });
+
+    // ── Skill events ───────────────────────────────────────────────────────
+
+    this.service.on("skill_resolved", (payload) => {
+      this.io.to(payload.roomId).emit("skill_resolved", {
+        playerId: payload.playerId,
+        skillId: payload.skillId,
+        damageDealt: payload.damageDealt,
+        healedAmount: payload.healedAmount,
+        consumedTurn: payload.consumedTurn,
+        playerStates: payload.playerStates,
+      });
+    });
+
+    this.service.on("skill_rejected", (payload) => {
+      const socket = this.io.sockets.sockets.get(payload.playerId);
+      if (socket) {
+        socket.emit("skill_rejected", { reason: payload.reason });
+      }
     });
   }
 

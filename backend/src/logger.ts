@@ -3,6 +3,8 @@ export type LifecycleEvent =
   | "player_joined"
   | "move_submitted"
   | "move_rejected"
+  | "skill_submitted"
+  | "skill_rejected"
   | "disconnect"
   | "rejoin"
   | "match_ended";
