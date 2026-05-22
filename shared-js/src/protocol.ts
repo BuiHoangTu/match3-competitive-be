@@ -31,16 +31,26 @@ export interface FlatBoardWire {
 
 /** Hot-path move-resolution packet for the Flutter-native online client. */
 export interface BoardDeltaMoveResolvedPayload {
-  boardVersion: number;
+  /** Discriminator: normal board move vs skill activation. */
+  moveType?: "normal" | "skill";
+  boardVersion?: number;
   playerId: string;
-  r1: number;
-  c1: number;
-  r2: number;
-  c2: number;
+  /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
+  activePlayerId?: string;
+  /** Number of 4+ match lines earned this resolution. */
+  extraTurnsEarned?: number;
+  r1?: number;
+  c1?: number;
+  r2?: number;
+  c2?: number;
   serverReceivedAt?: number;
-  generatedTiles: number[];
+  generatedTiles?: number[];
   playerStates?: Record<string, PlayerState>;
-  boardHash: string;
+  boardHash?: string;
+  // Skill-specific fields (moveType === "skill")
+  skillId?: string;
+  damageDealt?: number;
+  healedAmount?: number;
 }
 
 /** Start/rejoin snapshot for the Flutter-native online client. */
@@ -91,28 +101,38 @@ export interface ResolvedStepWire {
  * `move_resolved` hot-path packet for online clients.
  */
 export interface MoveResolvedPayload {
+  /** Discriminator: normal board move vs skill activation. */
+  moveType?: "normal" | "skill";
   /** The player who made the move. */
   playerId: string;
-  r1: number;
-  c1: number;
-  r2: number;
-  c2: number;
+  /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
+  activePlayerId?: string;
+  /** Number of 4+ match lines earned this resolution. */
+  extraTurnsEarned?: number;
+  r1?: number;
+  c1?: number;
+  r2?: number;
+  c2?: number;
   /** Server wall-clock ms when the move event reached the backend. */
   serverReceivedAt?: number;
   /** Monotonic flat-board version after this resolution. */
   boardVersion?: number;
   /** Cascade-by-cascade animation data, private to the server/service layer. */
-  steps: ResolvedStepWire[];
+  steps?: ResolvedStepWire[];
   /** Generated replacement tiles in deterministic refill order. */
   generatedTiles?: number[];
   /** Final board after all cascades have settled. Authoritative truth. */
-  finalGrid: number[][];
+  finalGrid?: number[][];
   /** RNG state after the resolution — used for snapshot rejoin. */
-  rngState: number;
+  rngState?: number;
   /** Score delta for this move (added to playerId's running total). */
-  pointsEarned: number;
+  pointsEarned?: number;
   /** Updated per-player running totals after this move. */
-  scores: { [playerId: string]: number };
+  scores?: { [playerId: string]: number };
+  // Skill-specific fields
+  skillId?: string;
+  damageDealt?: number;
+  healedAmount?: number;
 }
 
 /**
