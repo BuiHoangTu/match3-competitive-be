@@ -122,7 +122,7 @@ describe("playerStates integration", () => {
     return { srv, sockA, sockB, mA, mB };
   }
 
-  it("turn_changed includes full PlayerStats for both players with valid ranges", { timeout: 15000 }, async () => {
+  it("move_resolved includes full PlayerStats for both players with valid ranges", { timeout: 15000 }, async () => {
     const { sockA, sockB, mA } = await setup();
     const firstPlayerSocket = mA.firstPlayerId === mA.myPlayerId ? sockA : sockB;
     const swap = findMatchingSwap(gridFromFlatBoard(mA));
@@ -141,17 +141,21 @@ describe("playerStates integration", () => {
       atk: number;
     };
 
-    const [changedA, changedB] = await Promise.all([
-      waitForEvent<{ playerStates: Record<string, FullPlayerState> }>(sockA, "turn_changed"),
-      waitForEvent<{ playerStates: Record<string, FullPlayerState> }>(sockB, "turn_changed"),
+    // move_resolved now carries playerStates and activePlayerId (replaces turn_changed)
+    const [resolvedA, resolvedB] = await Promise.all([
+      waitForEvent<{ playerStates: Record<string, FullPlayerState>; activePlayerId?: string }>(sockA, "move_resolved"),
+      waitForEvent<{ playerStates: Record<string, FullPlayerState>; activePlayerId?: string }>(sockB, "move_resolved"),
       (async () => { firstPlayerSocket.emit("move", { roomId: mA.roomId, ...swap }); })(),
     ]);
 
     // Both clients see the same playerStates shape
-    expect(JSON.stringify(changedA.playerStates)).toBe(JSON.stringify(changedB.playerStates));
+    expect(JSON.stringify(resolvedA.playerStates)).toBe(JSON.stringify(resolvedB.playerStates));
+
+    // move_resolved now carries whose turn it is
+    expect(resolvedA.activePlayerId).toBeDefined();
 
     // Full shape validation: health/mana/stamina within bounds, level/exp present
-    for (const ps of Object.values(changedA.playerStates)) {
+    for (const ps of Object.values(resolvedA.playerStates)) {
       expect(ps.health).toBeGreaterThan(0);
       expect(ps.health).toBeLessThanOrEqual(ps.maxHealth);
       expect(ps.maxHealth).toBe(DEFAULTS.HEALTH);

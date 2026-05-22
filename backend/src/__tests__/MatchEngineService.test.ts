@@ -192,15 +192,15 @@ describe("MatchEngineService", () => {
     if (!swap) throw new Error("No matching swap on initial board");
 
     const resolved: unknown[] = [];
-    const changed: unknown[] = [];
     service.on("move_resolved", (p) => resolved.push(p));
-    service.on("turn_changed", (p) => changed.push(p));
 
     service.submitMove(ROOM_ID, P1, swap.r1, swap.c1, swap.r2, swap.c2);
 
     expect(resolved).toHaveLength(1);
     const r = resolved[0] as {
       playerId: string;
+      activePlayerId: string;
+      extraTurnsEarned: number;
       roomId: string;
       boardVersion: number;
       steps: Array<{ newTilePositions: Array<{ row: number; col: number }> }>;
@@ -226,6 +226,8 @@ describe("MatchEngineService", () => {
     expect(r.scores[P1]).toBe(r.pointsEarned);
     expect(r.finalGrid.length).toBe(8);
     expect(r.playerStates[P1]).toBeDefined();
+    expect(typeof r.extraTurnsEarned).toBe("number");
+    expect(r.extraTurnsEarned).toBeGreaterThanOrEqual(0);
     // health starts at DEFAULTS.HEALTH (100). ATTACK tiles reduce it; HEAL tiles
     // restore it. On seed 42's first move we just check it's in valid range.
     expect(r.playerStates[P1]!.health).toBeGreaterThan(0);
@@ -234,9 +236,9 @@ describe("MatchEngineService", () => {
     expect(r.playerStates[P1]!.mana).toBeGreaterThanOrEqual(0);
     expect(r.playerStates[P1]!.mana).toBeLessThanOrEqual(DEFAULTS.MANA);
 
-    expect(changed).toHaveLength(1);
-    const c = changed[0] as { activePlayer: string; playerStates: Record<string, PlayerState> };
-    expect(c.activePlayer).toBe(P2);
+    // move_resolved now carries activePlayerId (replaces turn_changed).
+    // activePlayerId may be P1 (extra turn from 4+ match) or P2 (normal switch).
+    expect([P1, P2]).toContain(r.activePlayerId);
   });
 
   it("valid move advances rngState and boardGrid", () => {

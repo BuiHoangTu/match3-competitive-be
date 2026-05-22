@@ -239,16 +239,16 @@ export async function runLatencyHarness(
       return current;
     };
 
-    // Helper: returns a promise resolving when `turn_changed` fires with
-    // `activePlayerId === expected` on the given client.
+    // Helper: returns a promise resolving when `move_resolved` fires with
+    // `activePlayerId === expected` on the given client. (replaces turn_changed)
     function waitForTurn(
       client: DelayedClient,
       expectedActiveId: string
     ): Promise<void> {
       return client
-        .onFilter("turn_changed", (args) => {
-          const td = args[0] as TurnChangedPayload;
-          return td.activePlayerId === expectedActiveId;
+        .onFilter("move_resolved", (args) => {
+          const mr = args[0] as BoardDeltaMoveResolvedPayload;
+          return mr.activePlayerId === expectedActiveId;
         })
         .then(() => undefined);
     }
@@ -310,11 +310,11 @@ export async function runLatencyHarness(
       const myId = currentClient === a ? mA.myPlayerId : mB.myPlayerId;
       const opponentId = currentClient === a ? mB.myPlayerId : mA.myPlayerId;
 
-      // Race turn_changed against game_over to avoid hanging on HP-death end.
+      // Race move_resolved against game_over to avoid hanging on HP-death end.
+      // move_resolved now carries activePlayerId, replacing turn_changed.
       const gameOverPromise = new Promise<"game_over">((resolve) => {
         currentClient.onFilter("game_over", () => true).then(() => resolve("game_over")).catch(() => undefined);
       });
-      const turnChangedPromise = waitForTurn(currentClient, opponentId).then(() => "turn_changed" as const);
       const resolvedPromise = currentClient
         .onFilter("move_resolved", (args) => {
           const resolved = args[0] as BoardDeltaMoveResolvedPayload;
@@ -330,21 +330,20 @@ export async function runLatencyHarness(
         r2: swap.r2,
         c2: swap.c2,
       });
-      const winner = await Promise.race([turnChangedPromise, gameOverPromise]);
-      const resolved = await resolvedPromise;
+      const result = await Promise.race([resolvedPromise, gameOverPromise]);
       const t1 = Date.now();
 
-      const finalGrid = finalGridFromResolved(currentBoard, resolved);
-      boardA = finalGrid.map((r) => [...r]);
-      boardB = finalGrid.map((r) => [...r]);
-
-      if (winner === "game_over") {
+      if (result === "game_over") {
         gameOver = true;
         movesPlayed++;
-        // Wait for any in-flight relayed move to settle before returning.
         await new Promise((r) => setTimeout(r, rttMs + 200));
         break;
       }
+
+      const resolved = result as BoardDeltaMoveResolvedPayload;
+      const finalGrid = finalGridFromResolved(currentBoard, resolved);
+      boardA = finalGrid.map((r) => [...r]);
+      boardB = finalGrid.map((r) => [...r]);
 
       roundtripsMs.push(t1 - t0);
 
@@ -358,9 +357,14 @@ export async function runLatencyHarness(
           `rtt=${t1 - t0}ms`
       );
 
-      // Swap current / next
-      [currentClient, nextClient] = [nextClient, currentClient];
-      void opponentId;
+      // Use activePlayerId from move_resolved to determine next player
+      // (handles extra turns from 4+ matches).
+      if (resolved.activePlayerId) {
+        currentClient = resolved.activePlayerId === mA.myPlayerId ? a : b;
+        nextClient = currentClient === a ? b : a;
+      } else {
+        [currentClient, nextClient] = [nextClient, currentClient];
+      }
     }
 
     return {
