@@ -160,28 +160,32 @@ export class SocketBridge {
       // existing handler code that reads from room.boardGrid still works.
       const room = this.ctx.roomManager.getRoom(payload.roomId);
       if (room) {
-        room.boardGrid = payload.finalGrid;
-        room.boardVersion = payload.boardVersion;
-        room.rngState = payload.rngState;
-        room.scores = { ...payload.scores };
+        if (payload.finalGrid) room.boardGrid = payload.finalGrid;
+        if (payload.boardVersion != null) room.boardVersion = payload.boardVersion;
+        if (payload.rngState != null) room.rngState = payload.rngState;
+        if (payload.scores) room.scores = { ...payload.scores };
+        if (payload.activePlayerId) room.activePlayer = payload.activePlayerId;
       }
 
-      const move = {
+      const move = payload.r1 != null ? {
         playerId: payload.playerId,
         r1: payload.r1,
-        c1: payload.c1,
-        r2: payload.r2,
-        c2: payload.c2,
+        c1: payload.c1!,
+        r2: payload.r2!,
+        c2: payload.c2!,
         timestamp: payload.serverReceivedAt,
-      };
+      } : null;
 
       // Hot path: clients derive cascades locally from the accepted move and
       // this server-authored refill stream. The judge keeps cascade steps and
       // finalGrid private for validation, HP death, and snapshot rejoin.
       if (room) {
         this.io.to(payload.roomId).emit("move_resolved", {
+          moveType: payload.moveType,
           boardVersion: payload.boardVersion,
           playerId: payload.playerId,
+          activePlayerId: payload.activePlayerId,
+          extraTurnsEarned: payload.extraTurnsEarned,
           r1: payload.r1,
           c1: payload.c1,
           r2: payload.r2,
@@ -190,15 +194,30 @@ export class SocketBridge {
           generatedTiles: payload.generatedTiles,
           playerStates: payload.playerStates,
           boardHash: payload.boardHash,
+          skillId: payload.skillId,
+          damageDealt: payload.damageDealt,
+          healedAmount: payload.healedAmount,
         });
 
-        for (const pid of room.players) {
-          if (pid !== payload.playerId) this.io.to(pid).emit("opponent_move", move);
+        if (move) {
+          for (const pid of room.players) {
+            if (pid !== payload.playerId) this.io.to(pid).emit("opponent_move", move);
+          }
+        }
+
+        // Schedule bot turn if the bot is now active (covers both normal
+        // moves and skills that leave the bot as active player).
+        if (payload.activePlayerId === BOT_ID) {
+          this.ctx.botManager.scheduleTurnBasedBotTurn(payload.roomId, (botMove) => {
+            this.handleBotMove(payload.roomId, botMove);
+          });
         }
       }
 
-      // Also keep move list for debug/idle tracking.
-      this.ctx.roomManager.addMove(payload.roomId, move);
+      // Keep move list for debug/idle tracking (normal moves only).
+      if (move) {
+        this.ctx.roomManager.addMove(payload.roomId, move);
+      }
     });
 
     this.service.on("move_rejected", (payload) => {
@@ -210,23 +229,18 @@ export class SocketBridge {
       logEvent("move_rejected", { matchId: roomId, playerId, reason });
     });
 
+    // Kept for backward compatibility with older clients. New clients should
+    // prefer move_resolved.activePlayerId. Bot scheduling now lives in the
+    // move_resolved handler.
     this.service.on("turn_changed", (payload) => {
       const { roomId, activePlayer, playerStates, serverReceivedAt } = payload;
-      // Keep Room.activePlayer in sync.
       const room = this.ctx.roomManager.getRoom(roomId);
       if (room) room.activePlayer = activePlayer;
-      // Emit wire event with playerStates replacing old `times` field.
       this.io.to(roomId).emit("turn_changed", {
         activePlayerId: activePlayer,
         playerStates,
         serverReceivedAt,
       });
-
-      if (activePlayer === BOT_ID) {
-        this.ctx.botManager.scheduleTurnBasedBotTurn(roomId, (move) => {
-          this.handleBotMove(roomId, move);
-        });
-      }
     });
 
     this.service.on("board_replaced", (payload) => {
@@ -298,17 +312,8 @@ export class SocketBridge {
     });
 
     // ── Skill events ───────────────────────────────────────────────────────
-
-    this.service.on("skill_resolved", (payload) => {
-      this.io.to(payload.roomId).emit("skill_resolved", {
-        playerId: payload.playerId,
-        skillId: payload.skillId,
-        damageDealt: payload.damageDealt,
-        healedAmount: payload.healedAmount,
-        consumedTurn: payload.consumedTurn,
-        playerStates: payload.playerStates,
-      });
-    });
+    // skill_resolved is no longer emitted — skills now use move_resolved
+    // with moveType "skill". skill_rejected still fires for validation failures.
 
     this.service.on("skill_rejected", (payload) => {
       const socket = this.io.sockets.sockets.get(payload.playerId);

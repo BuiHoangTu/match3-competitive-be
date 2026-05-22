@@ -22,6 +22,7 @@ import { createStatefulRng } from "@match3/shared-js/engine/rng";
 import {
   resolveBoardAnimated,
   findMatches,
+  extraTurnsFromMatches,
   type AnimatedResolveStep,
 } from "@match3/shared-js/engine/MatchEngine";
 import {
@@ -62,21 +63,27 @@ export interface MatchEngineEvents extends Record<string, unknown> {
   };
   move_resolved: {
     roomId: string;
+    moveType: "normal" | "skill";
     playerId: string;
-    r1: number;
-    c1: number;
-    r2: number;
-    c2: number;
+    activePlayerId: string;
+    extraTurnsEarned: number;
+    r1?: number;
+    c1?: number;
+    r2?: number;
+    c2?: number;
     serverReceivedAt: number;
-    boardVersion: number;
-    steps: ResolvedStepWire[];
-    generatedTiles: number[];
-    finalGrid: number[][];
-    rngState: number;
-    pointsEarned: number;
-    scores: { [playerId: string]: number };
+    boardVersion?: number;
+    steps?: ResolvedStepWire[];
+    generatedTiles?: number[];
+    finalGrid?: number[][];
+    rngState?: number;
+    pointsEarned?: number;
+    scores?: { [playerId: string]: number };
     playerStates: { [playerId: string]: PlayerState };
-    boardHash: string;
+    boardHash?: string;
+    skillId?: string;
+    damageDealt?: number;
+    healedAmount?: number;
   };
   move_rejected: {
     roomId: string;
@@ -132,6 +139,7 @@ export interface MatchSnapshot {
   scores: { [playerId: string]: number };
   activePlayer: string | null;
   playerStates: { [playerId: string]: PlayerState };
+  extraTurnsRemaining: number;
 }
 
 // ─── Internal room state ─────────────────────────────────────────────────────
@@ -152,6 +160,8 @@ interface MatchState {
   startedAt: number;
   /** setInterval handle for the stamina tick. Cleared on cleanup. */
   tickInterval: ReturnType<typeof setInterval>;
+  /** Extra turns remaining for the active player (from 4+ matches). */
+  extraTurnsRemaining: number;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -298,6 +308,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       },
       startedAt: Date.now(),
       tickInterval,
+      extraTurnsRemaining: 0,
     };
     this.rooms.set(roomId, state);
 
@@ -391,6 +402,11 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     const pointsEarned = computePoints(steps);
     state.scores[playerId] = (state.scores[playerId] ?? 0) + pointsEarned;
 
+    // Compute extra turns from 4+ match lines
+    const earned = extraTurnsFromMatches(steps.flatMap((s) => s.matches));
+    state.extraTurnsRemaining = Math.max(state.extraTurnsRemaining - 1, 0) + earned;
+    const extraTurnsEarned = earned;
+
     // ── Apply per-step tile effects ──────────────────────────────────────────
     // For each cascade step, sample the symbols that were matched BEFORE removal.
     // The pre-step grid for step 0 is the post-swap grid; for step N it is
@@ -452,27 +468,29 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       ...(perStepStates[i] && { playerStatesAfter: perStepStates[i] }),
     }));
 
-    this.emit("move_resolved", {
-      roomId,
-      playerId,
-      r1,
-      c1,
-      r2,
-      c2,
-      serverReceivedAt,
-      boardVersion: state.boardVersion,
-      steps: wireSteps,
-      generatedTiles: generatedTilesFromSteps(steps),
-      finalGrid,
-      rngState: state.rngState,
-      pointsEarned,
-      scores: { ...state.scores },
-      playerStates: this._copyPlayerStates(state),
-      boardHash: boardHash(state.boardVersion, finalGrid),
-    });
-
-    // If HP hit zero, end the match before switching turns.
+    // Emit move_resolved early if HP death will end the match.
     if (hpKillOpponentId !== null) {
+      this.emit("move_resolved", {
+        roomId,
+        moveType: "normal",
+        playerId,
+        activePlayerId: state.activePlayer ?? playerId,
+        extraTurnsEarned,
+        r1,
+        c1,
+        r2,
+        c2,
+        serverReceivedAt,
+        boardVersion: state.boardVersion,
+        steps: wireSteps,
+        generatedTiles: generatedTilesFromSteps(steps),
+        finalGrid,
+        rngState: state.rngState,
+        pointsEarned,
+        scores: { ...state.scores },
+        playerStates: this._copyPlayerStates(state),
+        boardHash: boardHash(state.boardVersion, finalGrid),
+      });
       this._endMatchByHp(roomId, hpKillOpponentId);
       return;
     }
@@ -493,21 +511,39 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       });
     }
 
-    // Switch active player
-    const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
-    state.activePlayer = nextPlayer;
+    // Switch active player only if no extra turns remaining
+    if (state.extraTurnsRemaining <= 0) {
+      const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
+      state.activePlayer = nextPlayer;
+    }
 
-    this.emit("turn_changed", {
+    // Emit move_resolved AFTER turn switch so activePlayerId reflects the next player.
+    this.emit("move_resolved", {
       roomId,
-      activePlayer: nextPlayer,
+      moveType: "normal",
+      playerId,
+      activePlayerId: state.activePlayer ?? playerId,
+      extraTurnsEarned,
+      r1,
+      c1,
+      r2,
+      c2,
       serverReceivedAt,
+      boardVersion: state.boardVersion,
+      steps: wireSteps,
+      generatedTiles: generatedTilesFromSteps(steps),
+      finalGrid,
+      rngState: state.rngState,
+      pointsEarned,
+      scores: { ...state.scores },
       playerStates: this._copyPlayerStates(state),
+      boardHash: boardHash(state.boardVersion, finalGrid),
     });
   }
 
   /**
-   * Validate and resolve a skill activation. Emits `skill_resolved` on
-   * success, or `skill_rejected` on any validation failure.
+   * Validate and resolve a skill activation. Emits `move_resolved` with
+   * moveType "skill" on success, or `skill_rejected` on validation failure.
    */
   submitSkill(
     roomId: string,
@@ -632,14 +668,23 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     state.playerStates[playerId] = casterStats;
     state.playerStates[opponentId] = oppStats;
 
-    this.emit("skill_resolved", {
+    // Switch turn if skill consumes the turn
+    if (skill.consumesTurn) {
+      const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
+      state.activePlayer = nextPlayer;
+    }
+
+    this.emit("move_resolved", {
       roomId,
+      moveType: "skill",
       playerId,
+      activePlayerId: state.activePlayer ?? playerId,
+      extraTurnsEarned: 0,
+      serverReceivedAt: Date.now(),
+      playerStates: this._copyPlayerStates(state),
       skillId,
       damageDealt: totalDamage,
       healedAmount: totalHealed,
-      consumedTurn: skill.consumesTurn,
-      playerStates: this._copyPlayerStates(state),
     });
 
     // HP death check
@@ -650,18 +695,6 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     if (isDead(casterStats)) {
       this._endMatchByHp(roomId, playerId);
       return;
-    }
-
-    // Switch turn if skill consumes the turn
-    if (skill.consumesTurn) {
-      const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
-      state.activePlayer = nextPlayer;
-      this.emit("turn_changed", {
-        roomId,
-        activePlayer: nextPlayer,
-        serverReceivedAt: Date.now(),
-        playerStates: this._copyPlayerStates(state),
-      });
     }
   }
 
@@ -930,6 +963,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores: { ...state.scores },
       activePlayer: state.activePlayer,
       playerStates: this._copyPlayerStates(state),
+      extraTurnsRemaining: state.extraTurnsRemaining,
     };
   }
 
