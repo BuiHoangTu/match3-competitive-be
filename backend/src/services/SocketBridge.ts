@@ -304,9 +304,18 @@ export class SocketBridge {
       this.ctx.timerManager.scheduleRoomClose(roomId);
       this.ctx.rejoinManager.cleanupRoom(roomId);
 
+      const endReason =
+        loserReason === "hp"
+          ? "hp"
+          : loserId
+            ? "time_up_or_forfeit"
+            : "score";
+
       logEvent("match_ended", {
         matchId: roomId,
-        reason: loserId ? "time_up_or_forfeit" : "score",
+        reason: endReason,
+        loserId: loserId ?? undefined,
+        loserReason: loserReason ?? undefined,
         durationMs,
       });
     });
