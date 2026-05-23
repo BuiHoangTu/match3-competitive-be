@@ -54,6 +54,8 @@ export function registerMatchCompleteHandler(
       p1Score,
       p2Score,
       outcome,
+      "",
+      room.originalSeed ?? room.seed,
     );
 
     roomCleanup(ctx, room.id);

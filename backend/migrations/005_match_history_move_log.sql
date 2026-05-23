@@ -1,4 +1,4 @@
--- Migration 005: compact accepted-action log for completed matches.
+-- Migration 005: replay/debug data for completed matches.
 --
 -- Format is a comma-separated text log:
 --   <ms_since_previous_action>:<action>,...
@@ -11,7 +11,7 @@
 --
 -- Forfeit uses the compact token requested by the client contract:
 --   400:forfet
-
+--
 -- Up Migration
 
 ALTER TABLE match_history

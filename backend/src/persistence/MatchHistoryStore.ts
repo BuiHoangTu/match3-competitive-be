@@ -25,6 +25,7 @@ export interface InsertMatchParams {
   outcome: MatchOutcome;
   durationMs: number;
   moveLog?: string;
+  originalSeed?: number | null;
   endedAt?: Date;
 }
 
@@ -37,6 +38,7 @@ export interface MatchHistoryRow {
   outcome: MatchOutcome;
   durationMs: number;
   moveLog: string;
+  originalSeed: number | null;
   endedAt: Date;
 }
 
@@ -73,14 +75,26 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       outcome,
       durationMs,
       moveLog = "",
+      originalSeed = null,
       endedAt = new Date(),
     } = params;
     await getPool().query(
       `INSERT INTO match_history
-         (match_id, p1_user_id, p2_user_id, p1_score, p2_score, outcome, duration_ms, move_log, ended_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (match_id, p1_user_id, p2_user_id, p1_score, p2_score, outcome, duration_ms, move_log, original_seed, ended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (match_id) DO NOTHING`,
-      [matchId, p1UserId, p2UserId, p1Score, p2Score, outcome, durationMs, moveLog, endedAt]
+      [
+        matchId,
+        p1UserId,
+        p2UserId,
+        p1Score,
+        p2Score,
+        outcome,
+        durationMs,
+        moveLog,
+        originalSeed,
+        endedAt,
+      ]
     );
   }
 
@@ -98,10 +112,11 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       outcome: MatchOutcome;
       duration_ms: number;
       move_log: string;
+      original_seed: number | null;
       ended_at: Date;
     }>(
       `SELECT match_id, p1_user_id, p2_user_id, p1_score, p2_score,
-              outcome, duration_ms, move_log, ended_at
+              outcome, duration_ms, move_log, original_seed, ended_at
          FROM match_history
         WHERE p1_user_id = $1 OR p2_user_id = $1
         ORDER BY ended_at DESC
@@ -117,6 +132,7 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       outcome: r.outcome,
       durationMs: r.duration_ms,
       moveLog: r.move_log,
+      originalSeed: r.original_seed,
       endedAt: r.ended_at,
     }));
   }
@@ -154,6 +170,7 @@ export class InMemoryMatchHistoryStore implements MatchHistoryStore {
       outcome: params.outcome,
       durationMs: params.durationMs,
       moveLog: params.moveLog ?? "",
+      originalSeed: params.originalSeed ?? null,
       endedAt: params.endedAt ?? new Date(),
     });
   }

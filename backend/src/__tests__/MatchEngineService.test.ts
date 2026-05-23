@@ -31,6 +31,7 @@ type MatchEndedPayload = {
   scores: Record<string, number>;
   durationMs: number;
   moveLog: string;
+  originalSeed: number;
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -360,6 +361,7 @@ describe("MatchEngineService", () => {
     expect(ended).toHaveLength(1);
     const e = ended[0] as MatchEndedPayload;
     expect(e.moveLog).toBe(`700:${expectedMove},400:forfet`);
+    expect(e.originalSeed).toBe(SEED);
   });
 
   it("encodes normal moves and skills compactly", () => {
@@ -367,6 +369,49 @@ describe("MatchEngineService", () => {
     expect(encodeBoardMove(11, 0, 10, 0)).toBe("a12a11");
     expect(encodeSkillAction("strong_bite", 2, 0)).toBe("strong_bite(a3)");
     expect(encodeSkillAction("scratch")).toBe("scratch()");
+  });
+
+  it("applies a consumed extra-turn move's tile effects to the submitting player", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+
+    const state = (
+      service as unknown as {
+        rooms: Map<
+          string,
+          {
+            boardGrid: number[][];
+            extraTurnsRemaining: number;
+            activePlayer: string;
+          }
+        >;
+      }
+    ).rooms.get(ROOM_ID)!;
+
+    state.boardGrid = [
+      [0, 0, 1, 2, 3, 4, 0, 1],
+      [1, 2, 0, 4, 0, 1, 2, 3],
+      [2, 3, 4, 0, 1, 2, 3, 4],
+      [3, 4, 0, 1, 2, 3, 4, 0],
+      [4, 0, 1, 2, 3, 4, 0, 1],
+      [0, 1, 2, 3, 4, 0, 1, 2],
+      [1, 2, 3, 4, 0, 1, 2, 3],
+      [2, 3, 4, 0, 1, 2, 3, 4],
+    ];
+    state.extraTurnsRemaining = 1;
+    state.activePlayer = P1;
+
+    const resolved: unknown[] = [];
+    service.on("move_resolved", (p) => resolved.push(p));
+
+    service.submitMove(ROOM_ID, P1, 0, 2, 1, 2);
+
+    const e = resolved[0] as {
+      activePlayerId: string;
+      playerStates: Record<string, PlayerState>;
+    };
+    expect(e.activePlayerId).toBe(P2);
+    expect(e.playerStates[P1]!.health).toBe(DEFAULTS.HEALTH);
+    expect(e.playerStates[P2]!.health).toBeLessThan(DEFAULTS.HEALTH);
   });
 
   // ── stamina tick ───────────────────────────────────────────────────────────

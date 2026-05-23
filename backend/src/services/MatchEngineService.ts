@@ -121,6 +121,7 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     durationMs: number;
     playerStates: { [playerId: string]: PlayerState };
     moveLog: string;
+    originalSeed: number;
   };
   skill_resolved: {
     roomId: string;
@@ -869,6 +870,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       durationMs,
       playerStates: this._copyPlayerStates(state),
       moveLog: this._moveLog(state),
+      originalSeed: state.originalSeed,
     });
 
     this._clearTick(state);
@@ -914,6 +916,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       durationMs,
       playerStates: this._copyPlayerStates(state),
       moveLog: this._moveLog(state),
+      originalSeed: state.originalSeed,
     });
 
     this._clearTick(state);
@@ -958,6 +961,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       durationMs,
       playerStates: this._copyPlayerStates(state),
       moveLog: this._moveLog(state),
+      originalSeed: state.originalSeed,
     });
 
     this._clearTick(state);

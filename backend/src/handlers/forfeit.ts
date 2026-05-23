@@ -38,7 +38,7 @@ export function registerForfeitHandler(socket: Socket, ctx: ServerContext): void
     });
 
     const outcome = computeOutcome(room, 0, 0, socket.id);
-    void recordMatchEnd(ctx, room.id, room, 0, 0, outcome);
+    void recordMatchEnd(ctx, room.id, room, 0, 0, outcome, "", room.originalSeed ?? room.seed);
     ctx.rejoinManager.cleanupRoom(room.id);
     roomCleanup(ctx, room.id);
     ctx.timerManager.scheduleRoomClose(room.id);

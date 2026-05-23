@@ -89,9 +89,10 @@ function makeMatch(overrides: Partial<InsertMatchParams> = {}): InsertMatchParam
 describe("InMemoryMatchHistoryStore (T-v0.6-E07/E08)", () => {
   it("insert produces one row", async () => {
     const store = new InMemoryMatchHistoryStore();
-    await store.insert(makeMatch({ moveLog: "1200:a8b8" }));
+    await store.insert(makeMatch({ moveLog: "1200:a8b8", originalSeed: 42 }));
     expect(store.rows.size).toBe(1);
     expect(store.rows.get("match-001")?.moveLog).toBe("1200:a8b8");
+    expect(store.rows.get("match-001")?.originalSeed).toBe(42);
   });
 
   it("insert is idempotent (same matchId inserted twice = one row)", async () => {

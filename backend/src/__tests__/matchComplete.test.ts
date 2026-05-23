@@ -114,6 +114,7 @@ describe("match_complete handler", () => {
     expect(srv.matchHistory.rows.size).toBe(1);
     const row = [...srv.matchHistory.rows.values()][0];
     expect(row.matchId).toBe(mf.roomId);
+    expect(row.originalSeed).toBe(mf.seed);
     // p1 is the human (slot 0), p2 is the bot (slot 1).
     // Outcome: human (slot 0) lost → P2_WIN.
     expect(row.outcome).toBe("P2_WIN");

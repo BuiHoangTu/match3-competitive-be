@@ -90,7 +90,16 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
               (id, loserId) => {
                 const r = ctx.roomManager.getRoom(id);
                 const outcome = computeOutcome(r ?? { players: room.players, userIds: room.userIds }, 0, 0, loserId);
-                void recordMatchEnd(ctx, id, r ?? { players: room.players, userIds: room.userIds }, 0, 0, outcome);
+                void recordMatchEnd(
+                  ctx,
+                  id,
+                  r ?? { players: room.players, userIds: room.userIds },
+                  0,
+                  0,
+                  outcome,
+                  "",
+                  (r ?? room).originalSeed ?? (r ?? room).seed
+                );
                 roomCleanup(ctx, id);
                 ctx.timerManager.scheduleRoomClose(id);
               }
@@ -110,7 +119,16 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
             ctx.timerManager.startRoomTimer(room.id, p0, p1, (id, loserId) => {
               const r = ctx.roomManager.getRoom(id);
               const outcome = computeOutcome(r ?? { players: [p0, p1], userIds: room.userIds }, 0, 0, loserId);
-              void recordMatchEnd(ctx, id, r ?? { players: [p0, p1], userIds: room.userIds }, 0, 0, outcome);
+              void recordMatchEnd(
+                ctx,
+                id,
+                r ?? { players: [p0, p1], userIds: room.userIds },
+                0,
+                0,
+                outcome,
+                "",
+                (r ?? room).originalSeed ?? (r ?? room).seed
+              );
               ctx.rejoinManager.cleanupRoom(id);
               ctx.timerManager.scheduleRoomClose(id);
             });
