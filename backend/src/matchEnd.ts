@@ -41,7 +41,8 @@ export async function recordMatchEnd(
   room: { players: string[]; userIds: [string, string]; scores?: { [playerId: string]: number } },
   p1Score: number,
   p2Score: number,
-  outcome: MatchOutcome
+  outcome: MatchOutcome,
+  moveLog: string = ""
 ): Promise<void> {
   // If the room carries authoritative scores, use them for the history row.
   if (room.scores && room.players.length >= 1) {
@@ -63,6 +64,7 @@ export async function recordMatchEnd(
       p2Score,
       outcome,
       durationMs,
+      moveLog,
       endedAt,
     });
   } catch (err) {

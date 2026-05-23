@@ -24,6 +24,7 @@ export interface InsertMatchParams {
   p2Score: number;
   outcome: MatchOutcome;
   durationMs: number;
+  moveLog?: string;
   endedAt?: Date;
 }
 
@@ -35,6 +36,7 @@ export interface MatchHistoryRow {
   p2Score: number;
   outcome: MatchOutcome;
   durationMs: number;
+  moveLog: string;
   endedAt: Date;
 }
 
@@ -70,14 +72,15 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       p2Score,
       outcome,
       durationMs,
+      moveLog = "",
       endedAt = new Date(),
     } = params;
     await getPool().query(
       `INSERT INTO match_history
-         (match_id, p1_user_id, p2_user_id, p1_score, p2_score, outcome, duration_ms, ended_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (match_id, p1_user_id, p2_user_id, p1_score, p2_score, outcome, duration_ms, move_log, ended_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (match_id) DO NOTHING`,
-      [matchId, p1UserId, p2UserId, p1Score, p2Score, outcome, durationMs, endedAt]
+      [matchId, p1UserId, p2UserId, p1Score, p2Score, outcome, durationMs, moveLog, endedAt]
     );
   }
 
@@ -94,10 +97,11 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       p2_score: number;
       outcome: MatchOutcome;
       duration_ms: number;
+      move_log: string;
       ended_at: Date;
     }>(
       `SELECT match_id, p1_user_id, p2_user_id, p1_score, p2_score,
-              outcome, duration_ms, ended_at
+              outcome, duration_ms, move_log, ended_at
          FROM match_history
         WHERE p1_user_id = $1 OR p2_user_id = $1
         ORDER BY ended_at DESC
@@ -112,6 +116,7 @@ export class PgMatchHistoryStore implements MatchHistoryStore {
       p2Score: r.p2_score,
       outcome: r.outcome,
       durationMs: r.duration_ms,
+      moveLog: r.move_log,
       endedAt: r.ended_at,
     }));
   }
@@ -148,6 +153,7 @@ export class InMemoryMatchHistoryStore implements MatchHistoryStore {
       p2Score: params.p2Score,
       outcome: params.outcome,
       durationMs: params.durationMs,
+      moveLog: params.moveLog ?? "",
       endedAt: params.endedAt ?? new Date(),
     });
   }

@@ -20,6 +20,7 @@ import { MatchEngineService, defaultPlayerState, type PlayerState } from "../ser
 import { findMatches } from "@match3/shared-js/engine/MatchEngine";
 import { DEFAULTS, createDefaultStats, countTilesByType, applyTileEffects } from "@match3/shared-js/engine/PlayerStats";
 import { TileType } from "@match3/shared-js/engine/TileType";
+import { encodeBoardMove, encodeSkillAction } from "../moveLog";
 
 // Re-export for type narrowing in assertions
 type MatchEndedPayload = {
@@ -29,6 +30,7 @@ type MatchEndedPayload = {
   outcome: string;
   scores: Record<string, number>;
   durationMs: number;
+  moveLog: string;
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -338,6 +340,33 @@ describe("MatchEngineService", () => {
     service.forfeit(ROOM_ID, P1);
     expect(service.getSnapshot(ROOM_ID)).toBeNull();
     expect(service.hasRoom(ROOM_ID)).toBe(false);
+  });
+
+  it("match_ended includes compact timed move and forfeit log", () => {
+    vi.setSystemTime(1_000);
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+    const snap = service.getSnapshot(ROOM_ID)!;
+    const swap = findMatchingSwap(snap.boardGrid)!;
+    const expectedMove = encodeBoardMove(swap.r1, swap.c1, swap.r2, swap.c2);
+
+    const ended: unknown[] = [];
+    service.on("match_ended", (p) => ended.push(p));
+
+    vi.setSystemTime(1_700);
+    service.submitMove(ROOM_ID, P1, swap.r1, swap.c1, swap.r2, swap.c2, Date.now());
+    vi.setSystemTime(2_100);
+    service.forfeit(ROOM_ID, P1);
+
+    expect(ended).toHaveLength(1);
+    const e = ended[0] as MatchEndedPayload;
+    expect(e.moveLog).toBe(`700:${expectedMove},400:forfet`);
+  });
+
+  it("encodes normal moves and skills compactly", () => {
+    expect(encodeBoardMove(7, 0, 7, 1)).toBe("a8b8");
+    expect(encodeBoardMove(11, 0, 10, 0)).toBe("a12a11");
+    expect(encodeSkillAction("strong_bite", 2, 0)).toBe("strong_bite(a3)");
+    expect(encodeSkillAction("scratch")).toBe("scratch()");
   });
 
   // ── stamina tick ───────────────────────────────────────────────────────────

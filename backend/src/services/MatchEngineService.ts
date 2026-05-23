@@ -39,6 +39,12 @@ import type {
   LoseReason,
 } from "@match3/shared-js/protocol";
 import { getCharacter } from "../character/registry";
+import {
+  appendTimedAction,
+  encodeBoardMove,
+  encodeSkillAction,
+  FORFEIT_LOG_TOKEN,
+} from "../moveLog";
 
 /** Number of distinct tile types (matches engine's NUM_SYMBOLS). */
 const NUM_SYMBOLS = 5;
@@ -114,6 +120,7 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     scores: { [playerId: string]: number };
     durationMs: number;
     playerStates: { [playerId: string]: PlayerState };
+    moveLog: string;
   };
   skill_resolved: {
     roomId: string;
@@ -162,6 +169,10 @@ interface MatchState {
   tickInterval: ReturnType<typeof setInterval>;
   /** Extra turns remaining for the active player (from 4+ matches). */
   extraTurnsRemaining: number;
+  /** Compact accepted-action log persisted to match_history on completion. */
+  moveLogEntries: string[];
+  /** Wall-clock ms of the previous accepted action. */
+  lastLoggedActionAt: number;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -288,6 +299,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     };
     const activePlayer = playerIds[0];
 
+    const startedAt = Date.now();
     const tickInterval = setInterval(() => {
       this._onTick(roomId);
     }, 1000);
@@ -306,9 +318,11 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         [playerIds[0]]: "cat",
         [playerIds[1]]: "cat",
       },
-      startedAt: Date.now(),
+      startedAt,
       tickInterval,
       extraTurnsRemaining: 0,
+      moveLogEntries: [],
+      lastLoggedActionAt: startedAt,
     };
     this.rooms.set(roomId, state);
 
@@ -401,6 +415,11 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     state.rngState = rng.state();
     const pointsEarned = computePoints(steps);
     state.scores[playerId] = (state.scores[playerId] ?? 0) + pointsEarned;
+    this._appendAction(
+      state,
+      serverReceivedAt,
+      encodeBoardMove(r1, c1, r2, c2)
+    );
 
     // Compute extra turns from 4+ match lines
     const earned = extraTurnsFromMatches(steps.flatMap((s) => s.matches));
@@ -674,13 +693,20 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       state.activePlayer = nextPlayer;
     }
 
+    const serverReceivedAt = Date.now();
+    this._appendAction(
+      state,
+      serverReceivedAt,
+      encodeSkillAction(skillId, targetRow, targetCol)
+    );
+
     this.emit("move_resolved", {
       roomId,
       moveType: "skill",
       playerId,
       activePlayerId: state.activePlayer ?? playerId,
       extraTurnsEarned: 0,
-      serverReceivedAt: Date.now(),
+      serverReceivedAt,
       playerStates: this._copyPlayerStates(state),
       skillId,
       damageDealt: totalDamage,
@@ -829,7 +855,9 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     const state = this.rooms.get(roomId);
     if (!state) return;
 
-    const durationMs = Date.now() - state.startedAt;
+    const now = Date.now();
+    this._appendAction(state, now, FORFEIT_LOG_TOKEN);
+    const durationMs = now - state.startedAt;
     const outcome = computeOutcome(state.playerIds, state.scores, playerId);
 
     this.emit("match_ended", {
@@ -840,6 +868,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores: { ...state.scores },
       durationMs,
       playerStates: this._copyPlayerStates(state),
+      moveLog: this._moveLog(state),
     });
 
     this._clearTick(state);
@@ -884,6 +913,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores: { ...state.scores },
       durationMs,
       playerStates: this._copyPlayerStates(state),
+      moveLog: this._moveLog(state),
     });
 
     this._clearTick(state);
@@ -927,6 +957,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores: { ...state.scores },
       durationMs,
       playerStates: this._copyPlayerStates(state),
+      moveLog: this._moveLog(state),
     });
 
     this._clearTick(state);
@@ -973,6 +1004,19 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       copy[pid] = { ...ps };
     }
     return copy;
+  }
+
+  private _appendAction(state: MatchState, now: number, action: string): void {
+    state.lastLoggedActionAt = appendTimedAction(
+      state.moveLogEntries,
+      state.lastLoggedActionAt,
+      now,
+      action
+    );
+  }
+
+  private _moveLog(state: MatchState): string {
+    return state.moveLogEntries.join(",");
   }
 
   private _clearTick(state: MatchState): void {

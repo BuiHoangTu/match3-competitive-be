@@ -260,7 +260,7 @@ export class SocketBridge {
     });
 
     this.service.on("match_ended", (payload) => {
-      const { roomId, loserId, loserReason, scores, durationMs, playerStates } = payload;
+      const { roomId, loserId, loserReason, scores, durationMs, playerStates, moveLog } = payload;
 
       const room = this.ctx.roomManager.getRoom(roomId);
       if (!room) return;
@@ -294,7 +294,8 @@ export class SocketBridge {
         { ...room, scores },
         p1Score,
         p2Score,
-        outcome
+        outcome,
+        moveLog
       );
 
       roomCleanup(this.ctx, roomId);
