@@ -14,8 +14,12 @@ import type { Server, Socket } from "socket.io";
 import type { ServerContext } from "../context";
 import type { MatchEngineService, PlayerState } from "./MatchEngineService";
 import { computeOutcome, recordMatchEnd, roomCleanup } from "../matchEnd";
-import { logEvent } from "../logger";
+import { logErrorEvent, logEvent } from "../logger";
 import { BOT_ID } from "../constants";
+
+function flattenGrid(grid: number[][]): number[] {
+  return grid.flatMap((row) => row);
+}
 
 export class SocketBridge {
   constructor(
@@ -125,6 +129,66 @@ export class SocketBridge {
       data.targetRow,
       data.targetCol
     );
+  }
+
+  handleFullBoardRequest(
+    socket: Socket,
+    data: {
+      roomId?: string;
+      reason?: string;
+      clientBoardVersion?: number;
+      clientBoardHash?: string;
+      computedBoardHash?: string;
+    }
+  ): void {
+    const fallbackRoom = this.ctx.roomManager.getRoomByPlayer(socket.id);
+    const roomId = typeof data.roomId === "string" && data.roomId.length > 0
+      ? data.roomId
+      : fallbackRoom?.id;
+    const room = roomId ? this.ctx.roomManager.getRoom(roomId) : null;
+
+    if (!roomId || !room || !room.players.includes(socket.id)) {
+      logErrorEvent("board_desync", {
+        matchId: roomId,
+        playerId: socket.id,
+        reason: "invalid_full_board_request",
+        requestedReason: data.reason,
+      });
+      socket.emit("error", "full_board_unavailable");
+      return;
+    }
+
+    const snapshot = this.service.getSnapshot(roomId);
+    if (!snapshot) {
+      logErrorEvent("board_desync", {
+        matchId: roomId,
+        playerId: socket.id,
+        reason: "snapshot_unavailable",
+        requestedReason: data.reason,
+        clientBoardVersion: data.clientBoardVersion,
+        clientBoardHash: data.clientBoardHash,
+        computedBoardHash: data.computedBoardHash,
+      });
+      socket.emit("error", "full_board_unavailable");
+      return;
+    }
+
+    logErrorEvent("board_desync", {
+      matchId: roomId,
+      playerId: socket.id,
+      reason: data.reason ?? "client_desync",
+      clientBoardVersion: data.clientBoardVersion,
+      serverBoardVersion: snapshot.boardVersion,
+      clientBoardHash: data.clientBoardHash,
+      computedBoardHash: data.computedBoardHash,
+    });
+
+    socket.emit("board_replaced", {
+      reason: "desync",
+      boardVersion: snapshot.boardVersion,
+      board: flattenGrid(snapshot.boardGrid),
+      playerStates: snapshot.playerStates,
+    });
   }
 
   /**

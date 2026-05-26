@@ -67,9 +67,9 @@ export interface BoardDeltaMatchFoundPayload extends FlatBoardWire {
   characters?: Record<string, string>;
 }
 
-/** Full-board replacement when the settled board has no legal moves. */
+/** Full-board replacement when the settled board has no legal moves or desyncs. */
 export interface BoardReplacedPayload extends FlatBoardWire {
-  reason: "no_legal_moves";
+  reason: "no_legal_moves" | "desync";
   playerStates?: Record<string, PlayerState>;
 }
 

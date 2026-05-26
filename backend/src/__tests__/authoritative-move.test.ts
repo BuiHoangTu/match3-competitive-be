@@ -10,7 +10,7 @@
  *   produce byte-identical boardGrid and rngState at every step
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { io as ioClient, Socket as ClientSocket } from "socket.io-client";
 import type { AddressInfo } from "net";
 import { createMatch3Server, type ServerHandle } from "../server";
@@ -301,6 +301,55 @@ describe("server-authoritative PvP move handler", () => {
       expect("finalGrid" in resolved).toBe(false);
       expect("scores" in resolved).toBe(false);
       expect("pointsEarned" in resolved).toBe(false);
+    }
+  });
+
+  it("request_full_board logs desync and replies with an authoritative snapshot", async () => {
+    const { sockA, mA } = await setup();
+    const errorLines: string[] = [];
+    const writeSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation(((chunk: unknown) => {
+        const text = typeof chunk === "string" ? chunk : String(chunk);
+        for (const part of text.split("\n")) {
+          if (part.length > 0) errorLines.push(part);
+        }
+        return true;
+      }) as never);
+
+    try {
+      const replacedPromise = waitForEvent<{
+        reason: string;
+        boardVersion: number;
+        board: number[];
+        playerStates: Record<string, unknown>;
+      }>(sockA, "board_replaced");
+
+      sockA.emit("request_full_board", {
+        roomId: mA.roomId,
+        reason: "normal_move_desync",
+        clientBoardVersion: mA.boardVersion,
+        clientBoardHash: "server-hash-from-payload",
+        computedBoardHash: "client-computed-hash",
+      });
+
+      const replaced = await replacedPromise;
+      expect(replaced.reason).toBe("desync");
+      expect(replaced.boardVersion).toBe(mA.boardVersion);
+      expect(replaced.board).toEqual(mA.board);
+      expect(replaced.playerStates).toBeDefined();
+
+      expect(errorLines).toHaveLength(1);
+      const logged = JSON.parse(errorLines[0]);
+      expect(logged.level).toBe("error");
+      expect(logged.event).toBe("board_desync");
+      expect(logged.matchId).toBe(mA.roomId);
+      expect(logged.playerId).toBe(sockA.id);
+      expect(logged.reason).toBe("normal_move_desync");
+      expect(logged.clientBoardHash).toBe("server-hash-from-payload");
+      expect(logged.computedBoardHash).toBe("client-computed-hash");
+    } finally {
+      writeSpy.mockRestore();
     }
   });
 

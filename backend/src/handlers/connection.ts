@@ -17,6 +17,7 @@ import { registerDisconnectHandler } from "./disconnect";
 import { registerForfeitHandler } from "./forfeit";
 import { registerMatchCompleteHandler } from "./matchComplete";
 import { registerSkillHandler } from "./skill";
+import { registerFullBoardHandler } from "./fullBoard";
 
 function flattenGrid(grid: number[][] | undefined): number[] | undefined {
   return grid ? grid.flatMap((row) => row) : undefined;
@@ -185,6 +186,7 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
     registerRejoinHandler(socket, ctx);
     registerMoveHandler(socket, ctx);
     registerSkillHandler(socket, ctx);
+    registerFullBoardHandler(socket, ctx);
     registerForfeitHandler(socket, ctx);
     registerMatchCompleteHandler(socket, ctx);
     registerDisconnectHandler(socket, ctx);

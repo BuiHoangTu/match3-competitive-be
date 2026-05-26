@@ -9,6 +9,8 @@ export type LifecycleEvent =
   | "rejoin"
   | "match_ended";
 
+export type ErrorEvent = "board_desync";
+
 export interface LogFields {
   matchId?: string;
   playerId?: string;
@@ -23,4 +25,14 @@ export function logEvent(event: LifecycleEvent, fields: LogFields = {}): void {
     ...fields,
   };
   process.stdout.write(JSON.stringify(line) + "\n");
+}
+
+export function logErrorEvent(event: ErrorEvent, fields: LogFields = {}): void {
+  const line = {
+    ts: new Date().toISOString(),
+    level: "error",
+    event,
+    ...fields,
+  };
+  process.stderr.write(JSON.stringify(line) + "\n");
 }
