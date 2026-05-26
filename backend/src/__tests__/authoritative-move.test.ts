@@ -105,10 +105,16 @@ function finalGridFromResolved(
   startGrid: number[][],
   payload: BoardDeltaMoveResolvedPayload
 ): number[][] {
+  const input = payload.actionInput;
+  if (input.length !== 4) throw new Error("normal_move missing actionInput");
+  const c1 = input[0]!;
+  const r1 = input[1]!;
+  const c2 = input[2]!;
+  const r2 = input[3]!;
   let current = startGrid.map((row) => [...row]);
-  [current[payload.r1]![payload.c1], current[payload.r2]![payload.c2]] = [
-    current[payload.r2]![payload.c2]!,
-    current[payload.r1]![payload.c1]!,
+  [current[r1]![c1], current[r2]![c2]] = [
+    current[r2]![c2]!,
+    current[r1]![c1]!,
   ];
   let generatedIndex = 0;
 
@@ -280,11 +286,12 @@ describe("server-authoritative PvP move handler", () => {
 
     expect(relayed.playerId).toBe(firstPlayerSocket.id);
     for (const resolved of [resolvedA, resolvedB]) {
+      expect(resolved.type).toBe("normal_move");
+      expect(resolved.skillId).toBe(0);
+      expect(resolved.actionInput).toEqual([swap.c1, swap.r1, swap.c2, swap.r2]);
       expect(resolved.playerId).toBe(firstPlayerSocket.id);
-      expect(resolved.r1).toBe(swap.r1);
-      expect(resolved.c1).toBe(swap.c1);
-      expect(resolved.r2).toBe(swap.r2);
-      expect(resolved.c2).toBe(swap.c2);
+      expect([sockA.id, sockB.id]).toContain(resolved.activePlayerId);
+      expect(typeof resolved.turnsRemaining).toBe("number");
       expect(resolved.boardVersion).toBeGreaterThan(mA.boardVersion ?? 1);
       expect("steps" in resolved).toBe(false);
       expect(Array.isArray(resolved.generatedTiles)).toBe(true);

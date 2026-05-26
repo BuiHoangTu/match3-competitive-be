@@ -32,25 +32,27 @@ export interface FlatBoardWire {
 /** Hot-path move-resolution packet for the Flutter-native online client. */
 export interface BoardDeltaMoveResolvedPayload {
   /** Discriminator: normal board move vs skill activation. */
-  moveType?: "normal" | "skill";
+  type: "normal_move" | "skill";
+  /** 0 for normal moves; character skill id for skill actions. */
+  skillId: 0 | string;
+  /** Positional action params: normal_move = [c1, r1, c2, r2]. */
+  actionInput: number[];
   boardVersion?: number;
   playerId: string;
   /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
-  activePlayerId?: string;
+  activePlayerId: string;
+  /** Server-authored extra turns still available to the active player. */
+  turnsRemaining: number;
   /** Number of 4+ match lines earned this resolution. */
   extraTurnsEarned?: number;
-  r1?: number;
-  c1?: number;
-  r2?: number;
-  c2?: number;
   serverReceivedAt?: number;
   generatedTiles?: number[];
   playerStates?: Record<string, PlayerState>;
   boardHash?: string;
-  // Skill-specific fields (moveType === "skill")
-  skillId?: string;
+  // Skill-specific fields (type === "skill")
   damageDealt?: number;
   healedAmount?: number;
+  consumedTurn?: boolean;
 }
 
 /** Start/rejoin snapshot for the Flutter-native online client. */
@@ -114,17 +116,19 @@ export interface ResolvedStepWire {
  */
 export interface MoveResolvedPayload {
   /** Discriminator: normal board move vs skill activation. */
-  moveType?: "normal" | "skill";
+  type: "normal_move" | "skill";
+  /** 0 for normal moves; character skill id for skill actions. */
+  skillId: 0 | string;
+  /** Positional action params: normal_move = [c1, r1, c2, r2]. */
+  actionInput: number[];
   /** The player who made the move. */
   playerId: string;
   /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
-  activePlayerId?: string;
+  activePlayerId: string;
+  /** Server-authored extra turns still available to the active player. */
+  turnsRemaining: number;
   /** Number of 4+ match lines earned this resolution. */
   extraTurnsEarned?: number;
-  r1?: number;
-  c1?: number;
-  r2?: number;
-  c2?: number;
   /** Server wall-clock ms when the move event reached the backend. */
   serverReceivedAt?: number;
   /** Monotonic flat-board version after this resolution. */
@@ -142,9 +146,9 @@ export interface MoveResolvedPayload {
   /** Updated per-player running totals after this move. */
   scores?: { [playerId: string]: number };
   // Skill-specific fields
-  skillId?: string;
   damageDealt?: number;
   healedAmount?: number;
+  consumedTurn?: boolean;
 }
 
 /**

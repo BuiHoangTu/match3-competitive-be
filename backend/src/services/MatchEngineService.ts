@@ -86,14 +86,13 @@ export interface MatchEngineEvents extends Record<string, unknown> {
   };
   move_resolved: {
     roomId: string;
-    moveType: "normal" | "skill";
+    type: "normal_move" | "skill";
+    skillId: 0 | string;
+    actionInput: number[];
     playerId: string;
     activePlayerId: string;
+    turnsRemaining: number;
     extraTurnsEarned: number;
-    r1?: number;
-    c1?: number;
-    r2?: number;
-    c2?: number;
     serverReceivedAt: number;
     boardVersion?: number;
     steps?: ResolvedStepWire[];
@@ -104,9 +103,9 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     scores?: { [playerId: string]: number };
     playerStates: { [playerId: string]: PlayerState };
     boardHash?: string;
-    skillId?: string;
     damageDealt?: number;
     healedAmount?: number;
+    consumedTurn?: boolean;
   };
   move_rejected: {
     roomId: string;
@@ -148,15 +147,6 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     playerStates: { [playerId: string]: PlayerState };
     moveLog: string;
     originalSeed: number;
-  };
-  skill_resolved: {
-    roomId: string;
-    playerId: string;
-    skillId: string;
-    damageDealt: number;
-    healedAmount: number;
-    consumedTurn: boolean;
-    playerStates: { [playerId: string]: PlayerState };
   };
   skill_rejected: {
     roomId: string;
@@ -540,14 +530,13 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     if (hpKillOpponentId !== null) {
       this.emit("move_resolved", {
         roomId,
-        moveType: "normal",
+        type: "normal_move",
+        skillId: 0,
+        actionInput: [c1, r1, c2, r2],
         playerId,
         activePlayerId: state.activePlayer ?? playerId,
+        turnsRemaining: state.extraTurnsRemaining,
         extraTurnsEarned,
-        r1,
-        c1,
-        r2,
-        c2,
         serverReceivedAt,
         boardVersion: state.boardVersion,
         steps: wireSteps,
@@ -588,14 +577,13 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     // Emit move_resolved AFTER turn switch so activePlayerId reflects the next player.
     this.emit("move_resolved", {
       roomId,
-      moveType: "normal",
+      type: "normal_move",
+      skillId: 0,
+      actionInput: [c1, r1, c2, r2],
       playerId,
       activePlayerId: state.activePlayer ?? playerId,
+      turnsRemaining: state.extraTurnsRemaining,
       extraTurnsEarned,
-      r1,
-      c1,
-      r2,
-      c2,
       serverReceivedAt,
       boardVersion: state.boardVersion,
       steps: wireSteps,
@@ -611,7 +599,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
 
   /**
    * Validate and resolve a skill activation. Emits `move_resolved` with
-   * moveType "skill" on success, or `skill_rejected` on validation failure.
+   * type "skill" on success, or `skill_rejected` on validation failure.
    */
   submitSkill(
     roomId: string,
@@ -650,6 +638,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       this.emit("skill_rejected", { roomId, playerId, reason: "insufficient_mana" });
       return;
     }
+    const initialBoardVersion = state.boardVersion;
 
     // Targeting validation
     if (skill.targeting.kind === "single-tile") {
@@ -681,17 +670,24 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         let newStats = { ...targetStats };
 
         if (effect.op === "damage") {
+          const before = this._statValue(newStats, effect.stat);
           newStats = {
             ...newStats,
-            health: Math.max(0, newStats.health - amount),
+            [effect.stat]: Math.max(0, before - amount),
           };
-          if (effect.target === "opponent") totalDamage += amount;
+          if (effect.target === "opponent") {
+            totalDamage += before - this._statValue(newStats, effect.stat);
+          }
         } else {
+          const before = this._statValue(newStats, effect.stat);
+          const max = this._statMax(newStats, effect.stat);
           newStats = {
             ...newStats,
-            health: Math.min(newStats.maxHealth, newStats.health + amount),
+            [effect.stat]: Math.min(max, before + amount),
           };
-          if (effect.target === "self") totalHealed += amount;
+          if (effect.target === "self") {
+            totalHealed += this._statValue(newStats, effect.stat) - before;
+          }
         }
 
         if (effect.target === "self") {
@@ -740,6 +736,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     if (skill.consumesTurn) {
       const nextPlayer = state.playerIds.find((p) => p !== playerId) ?? playerId;
       state.activePlayer = nextPlayer;
+      state.extraTurnsRemaining = 0;
     }
 
     const serverReceivedAt = Date.now();
@@ -749,17 +746,27 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       encodeSkillAction(skillId, targetRow, targetCol)
     );
 
+    const boardChanged = state.boardVersion !== initialBoardVersion;
     this.emit("move_resolved", {
       roomId,
-      moveType: "skill",
+      type: "skill",
+      skillId,
+      actionInput:
+        targetRow !== undefined && targetCol !== undefined ? [targetCol, targetRow] : [],
       playerId,
       activePlayerId: state.activePlayer ?? playerId,
+      turnsRemaining: state.extraTurnsRemaining,
       extraTurnsEarned: 0,
       serverReceivedAt,
+      ...(boardChanged && {
+        boardVersion: state.boardVersion,
+        finalGrid: state.boardGrid,
+        rngState: state.rngState,
+      }),
       playerStates: this._copyPlayerStates(state),
-      skillId,
       damageDealt: totalDamage,
       healedAmount: totalHealed,
+      consumedTurn: skill.consumesTurn,
     });
 
     // HP death check
@@ -783,7 +790,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         return (amountExpr as { kind: "flat"; value: number }).value;
       case "atk-multiplier": {
         const factor = (amountExpr as { kind: "atk-multiplier"; factor: number }).factor;
-        const levelScaling = 1 + 0.1 * casterStats.lv;
+        const levelScaling = 1 + 0.1 * Math.max(casterStats.lv - 1, 0);
         return Math.round(factor * casterStats.atk * levelScaling);
       }
       case "fraction-of-damage-dealt": {
@@ -792,6 +799,21 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       }
       default:
         return 0;
+    }
+  }
+
+  private _statValue(stats: PlayerState, stat: "health" | "mana" | "stamina"): number {
+    return stats[stat];
+  }
+
+  private _statMax(stats: PlayerState, stat: "health" | "mana" | "stamina"): number {
+    switch (stat) {
+      case "health":
+        return stats.maxHealth;
+      case "mana":
+        return stats.maxMana;
+      case "stamina":
+        return stats.maxStamina;
     }
   }
 
@@ -875,8 +897,6 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     state.rngState = rng.state();
 
     // Apply per-step tile effects from cascade matches
-    let damage = 0;
-    let healed = 0;
     for (const step of steps) {
       const removedCells = step.matches.flatMap((m) =>
         m.cells.map(([row, col]) => ({

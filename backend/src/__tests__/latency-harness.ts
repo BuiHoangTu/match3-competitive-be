@@ -211,10 +211,16 @@ export async function runLatencyHarness(
       startGrid: number[][],
       payload: BoardDeltaMoveResolvedPayload
     ): number[][] => {
+      const input = payload.actionInput;
+      if (input.length !== 4) throw new Error("normal_move missing actionInput");
+      const c1 = input[0]!;
+      const r1 = input[1]!;
+      const c2 = input[2]!;
+      const r2 = input[3]!;
       let current = startGrid.map((row) => [...row]);
-      const tmp = current[payload.r1]![payload.c1]!;
-      current[payload.r1]![payload.c1] = current[payload.r2]![payload.c2]!;
-      current[payload.r2]![payload.c2] = tmp;
+      const tmp = current[r1]![c1]!;
+      current[r1]![c1] = current[r2]![c2]!;
+      current[r2]![c2] = tmp;
       let generatedIndex = 0;
 
       for (let i = 0; i < 20; i++) {

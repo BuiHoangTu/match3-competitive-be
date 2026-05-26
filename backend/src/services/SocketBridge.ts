@@ -167,36 +167,46 @@ export class SocketBridge {
         if (payload.activePlayerId) room.activePlayer = payload.activePlayerId;
       }
 
-      const move = payload.r1 != null ? {
-        playerId: payload.playerId,
-        r1: payload.r1,
-        c1: payload.c1!,
-        r2: payload.r2!,
-        c2: payload.c2!,
-        timestamp: payload.serverReceivedAt,
-      } : null;
+      const normalMoveInput =
+        payload.type === "normal_move" && payload.actionInput.length === 4
+          ? {
+              c1: payload.actionInput[0]!,
+              r1: payload.actionInput[1]!,
+              c2: payload.actionInput[2]!,
+              r2: payload.actionInput[3]!,
+            }
+          : null;
+      const move = normalMoveInput
+        ? {
+            playerId: payload.playerId,
+            r1: normalMoveInput.r1,
+            c1: normalMoveInput.c1,
+            r2: normalMoveInput.r2,
+            c2: normalMoveInput.c2,
+            timestamp: payload.serverReceivedAt,
+          }
+        : null;
 
       // Hot path: clients derive cascades locally from the accepted move and
       // this server-authored refill stream. The judge keeps cascade steps and
       // finalGrid private for validation, HP death, and snapshot rejoin.
       if (room) {
         this.io.to(payload.roomId).emit("move_resolved", {
-          moveType: payload.moveType,
+          type: payload.type,
+          skillId: payload.skillId,
+          actionInput: payload.actionInput,
           boardVersion: payload.boardVersion,
           playerId: payload.playerId,
           activePlayerId: payload.activePlayerId,
+          turnsRemaining: payload.turnsRemaining,
           extraTurnsEarned: payload.extraTurnsEarned,
-          r1: payload.r1,
-          c1: payload.c1,
-          r2: payload.r2,
-          c2: payload.c2,
           serverReceivedAt: payload.serverReceivedAt,
           generatedTiles: payload.generatedTiles,
           playerStates: payload.playerStates,
           boardHash: payload.boardHash,
-          skillId: payload.skillId,
           damageDealt: payload.damageDealt,
           healedAmount: payload.healedAmount,
+          consumedTurn: payload.consumedTurn,
         });
 
         if (move) {
@@ -341,10 +351,6 @@ export class SocketBridge {
         durationMs,
       });
     });
-
-    // ── Skill events ───────────────────────────────────────────────────────
-    // skill_resolved is no longer emitted — skills now use move_resolved
-    // with moveType "skill". skill_rejected still fires for validation failures.
 
     this.service.on("skill_rejected", (payload) => {
       const socket = this.io.sockets.sockets.get(payload.playerId);

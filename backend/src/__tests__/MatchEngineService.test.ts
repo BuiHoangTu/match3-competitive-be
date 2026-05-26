@@ -222,8 +222,12 @@ describe("MatchEngineService", () => {
 
     expect(resolved).toHaveLength(1);
     const r = resolved[0] as {
+      type: string;
+      skillId: 0;
+      actionInput: number[];
       playerId: string;
       activePlayerId: string;
+      turnsRemaining: number;
       extraTurnsEarned: number;
       roomId: string;
       boardVersion: number;
@@ -237,6 +241,9 @@ describe("MatchEngineService", () => {
       boardHash: string;
     };
     expect(r.roomId).toBe(ROOM_ID);
+    expect(r.type).toBe("normal_move");
+    expect(r.skillId).toBe(0);
+    expect(r.actionInput).toEqual([swap.c1, swap.r1, swap.c2, swap.r2]);
     expect(r.playerId).toBe(P1);
     expect(r.boardVersion).toBe(2);
     expect(r.steps.length).toBeGreaterThan(0);
@@ -252,6 +259,8 @@ describe("MatchEngineService", () => {
     expect(r.playerStates[P1]).toBeDefined();
     expect(typeof r.extraTurnsEarned).toBe("number");
     expect(r.extraTurnsEarned).toBeGreaterThanOrEqual(0);
+    expect(typeof r.turnsRemaining).toBe("number");
+    expect(r.turnsRemaining).toBeGreaterThanOrEqual(0);
     // health starts at DEFAULTS.HEALTH (100). ATTACK tiles reduce it; HEAL tiles
     // restore it. On seed 42's first move we just check it's in valid range.
     expect(r.playerStates[P1]!.health).toBeGreaterThan(0);
@@ -393,6 +402,74 @@ describe("MatchEngineService", () => {
     expect(encodeBoardMove(11, 0, 10, 0)).toBe("a12a11");
     expect(encodeSkillAction("strong_bite", 2, 0)).toBe("strong_bite(a3)");
     expect(encodeSkillAction("scratch")).toBe("scratch()");
+  });
+
+  it("scratch resolves damage without consuming the caster turn", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+    const state = (
+      service as unknown as {
+        rooms: Map<
+          string,
+          {
+            playerStates: Record<string, PlayerState>;
+          }
+        >;
+      }
+    ).rooms.get(ROOM_ID)!;
+    state.playerStates[P1] = { ...state.playerStates[P1]!, mana: 100 };
+
+    const moveResolved: unknown[] = [];
+    service.on("move_resolved", (p) => moveResolved.push(p));
+
+    service.submitSkill(ROOM_ID, P1, "scratch");
+
+    expect(moveResolved).toHaveLength(1);
+    const skill = moveResolved[0] as {
+      type: string;
+      playerId: string;
+      activePlayerId: string;
+      turnsRemaining: number;
+      skillId: string;
+      actionInput: number[];
+      damageDealt: number;
+      consumedTurn: boolean;
+      playerStates: Record<string, PlayerState>;
+    };
+    expect(skill.type).toBe("skill");
+    expect(skill.playerId).toBe(P1);
+    expect(skill.activePlayerId).toBe(P1);
+    expect(skill.turnsRemaining).toBe(0);
+    expect(skill.skillId).toBe("scratch");
+    expect(skill.actionInput).toEqual([]);
+    expect(skill.damageDealt).toBe(40);
+    expect(skill.consumedTurn).toBe(false);
+    expect(skill.playerStates[P1]!.mana).toBe(95);
+    expect(skill.playerStates[P2]!.health).toBe(60);
+    expect(service.getSnapshot(ROOM_ID)!.activePlayer).toBe(P1);
+  });
+
+  it("targeted skills reject missing targets before spending mana", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+    const state = (
+      service as unknown as {
+        rooms: Map<
+          string,
+          {
+            playerStates: Record<string, PlayerState>;
+          }
+        >;
+      }
+    ).rooms.get(ROOM_ID)!;
+    state.playerStates[P1] = { ...state.playerStates[P1]!, mana: 100 };
+
+    const rejected: unknown[] = [];
+    service.on("skill_rejected", (p) => rejected.push(p));
+
+    service.submitSkill(ROOM_ID, P1, "strong_bite");
+
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as { reason: string }).reason).toBe("target_required");
+    expect(service.getSnapshot(ROOM_ID)!.playerStates[P1]!.mana).toBe(100);
   });
 
   it("applies a consumed extra-turn move's tile effects to the submitting player", () => {
