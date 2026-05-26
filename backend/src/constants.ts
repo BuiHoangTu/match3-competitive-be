@@ -2,7 +2,7 @@ export const BOT_ID = "BOT";
 export const BOT_USER_ID = "bot:default";
 export const PLAYER_TIME_MS = 5 * 60 * 1000;
 export const BOT_WAIT_MS = 5_000;
-export const BOT_THINK_MS = 700;
+export const BOT_THINK_MS = 2_000;
 export const FIZZLE_STAMINA_MS = 3_000;
 // AR-3 / MR-6: identity-based rejoin (via verified userId) allows a longer
 // reconnection window than the old 60 s HMAC token window. Clients can now
