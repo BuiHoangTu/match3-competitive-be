@@ -17,6 +17,16 @@ function flattenGrid(grid: number[][] | undefined): number[] | undefined {
   return grid ? grid.flatMap((row) => row) : undefined;
 }
 
+function characterMapForRoom(room: { players: string[]; characterIds?: [string, string] }): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ids = room.characterIds ?? ["cat", "cat"];
+  for (let i = 0; i < room.players.length; i++) {
+    const playerId = room.players[i];
+    if (playerId) out[playerId] = ids[i] ?? "cat";
+  }
+  return out;
+}
+
 export function registerRejoinHandler(socket: Socket, ctx: ServerContext): void {
   // The socket's userId is set by the D02 room-token handshake middleware.
   // Sockets without a verified identity receive rejoin_failed; clients
@@ -58,6 +68,7 @@ export function registerRejoinHandler(socket: Socket, ctx: ServerContext): void 
     // Attach the new socket to the slot (replaces old socket ID in room).
     let updatedRoom = room;
     if (oldPlayerId) {
+      ctx.socketBridge.replacePlayerId(roomId, oldPlayerId, socket.id);
       const replaced = ctx.roomManager.replacePlayer(oldPlayerId, socket.id);
       if (replaced) updatedRoom = replaced;
     } else {
@@ -101,6 +112,7 @@ export function registerRejoinHandler(socket: Socket, ctx: ServerContext): void 
         playerStates,
         opponentId,
         rejoinToken: "", // rejoin tokens replaced by room tokens; use /matchmaking/resume
+        characters: characterMapForRoom(updatedRoom),
         // Snapshot fields:
         boardVersion: updatedRoom.boardVersion ?? 1,
         board: flattenGrid(updatedRoom.boardGrid),

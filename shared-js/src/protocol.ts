@@ -61,6 +61,8 @@ export interface BoardDeltaMatchFoundPayload extends FlatBoardWire {
   activePlayerId: string | null;
   mode: "turn_based";
   playerStates: Record<string, PlayerState>;
+  /** Per-player selected character id for the current match. */
+  characters?: Record<string, string>;
 }
 
 /** Full-board replacement when the settled board has no legal moves. */
@@ -168,6 +170,8 @@ export interface MatchFoundPayload {
    * bars at match start without waiting for the first turn_changed.
    */
   playerStates?: Record<string, PlayerState>;
+  /** Per-player selected character id for the current match. */
+  characters?: Record<string, string>;
 }
 
 // ─── Per-player state (replaces the flat `times` field) ─────────────────────
@@ -273,6 +277,8 @@ export interface RejoinOkPayload {
    * turn_based only: per-player score totals at the moment of rejoin.
    */
   scores?: { [playerId: string]: number };
+  /** Per-player selected character id for the current match. */
+  characters?: Record<string, string>;
 }
 
 /** Emitted to the remaining player while their opponent is reconnecting. */

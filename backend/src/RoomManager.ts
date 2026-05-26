@@ -29,6 +29,8 @@ export type Room = {
   rngState?: number;
   /** Per-player running score totals (socket ID → points). turn_based only. */
   scores?: { [playerId: string]: number };
+  /** Per-slot selected character id. Index 0 = slot 0, index 1 = slot 1. */
+  characterIds?: [string, string];
 };
 
 function generateId(): string {
@@ -72,6 +74,7 @@ export class RoomManager {
       room.boardVersion = 1;
       room.rngState = seed;
       room.scores = {};
+      room.characterIds = ["cat", "cat"];
     }
     this.rooms.set(room.id, room);
     this.playerRoom.set(playerId, room.id);
@@ -106,6 +109,7 @@ export class RoomManager {
       room.boardVersion = 1;
       room.rngState = seed;
       room.scores = {};
+      room.characterIds = ["cat", "cat"];
     }
     this.rooms.set(room.id, room);
     if (userIdSlot0) this.userRoom.set(userIdSlot0, room.id);

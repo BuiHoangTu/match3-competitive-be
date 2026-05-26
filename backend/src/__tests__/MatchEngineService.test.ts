@@ -155,6 +155,27 @@ describe("MatchEngineService", () => {
     expect(snap.boardGrid.length).toBe(8);
     expect(snap.scores[P1]).toBe(0);
     expect(snap.scores[P2]).toBe(0);
+    expect(snap.characterIds[P1]).toBe("cat");
+    expect(snap.characterIds[P2]).toBe("cat");
+  });
+
+  it("startMatch initializes selected characters at level 1", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based", {
+      [P1]: "cat",
+      [P2]: "cat",
+    });
+    const snap = service.getSnapshot(ROOM_ID)!;
+
+    expect(snap.characterIds).toEqual({ [P1]: "cat", [P2]: "cat" });
+    expect(snap.playerStates[P1]).toMatchObject({
+      lv: 1,
+      exp: 0,
+      health: 100,
+      maxHealth: 100,
+      mana: 0,
+      maxMana: 100,
+      atk: 10,
+    });
   });
 
   it("replacePlayerId preserves turn and player state for reconnect", () => {

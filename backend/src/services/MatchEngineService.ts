@@ -38,7 +38,7 @@ import type {
   ResolvedStepWire,
   LoseReason,
 } from "@match3/shared-js/protocol";
-import { getCharacter } from "../character/registry";
+import { DEFAULT_CHARACTER_ID, getCharacter } from "../character/registry";
 import {
   appendTimedAction,
   encodeBoardMove,
@@ -54,8 +54,24 @@ const NUM_SYMBOLS = 5;
 /** Wire-compatible alias for PlayerStats. Same shape — all fields shared. */
 export type PlayerState = PlayerStats;
 
-export function defaultPlayerState(): PlayerState {
-  return createDefaultStats();
+export function defaultPlayerState(characterId: string = DEFAULT_CHARACTER_ID): PlayerState {
+  try {
+    const character = getCharacter(characterId);
+    return {
+      health: character.baseMaxHealth,
+      maxHealth: character.baseMaxHealth,
+      stamina: character.baseMaxStamina,
+      maxStamina: character.baseMaxStamina,
+      mana: createDefaultStats().mana,
+      maxMana: character.baseMaxMana,
+      lv: 1,
+      exp: 0,
+      expToNext: createDefaultStats().expToNext,
+      atk: character.baseAtk,
+    };
+  } catch {
+    return createDefaultStats();
+  }
 }
 
 // ─── Event map ───────────────────────────────────────────────────────────────
@@ -147,6 +163,7 @@ export interface MatchSnapshot {
   scores: { [playerId: string]: number };
   activePlayer: string | null;
   playerStates: { [playerId: string]: PlayerState };
+  characterIds: { [playerId: string]: string };
   extraTurnsRemaining: number;
 }
 
@@ -294,9 +311,13 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       [playerIds[0]]: 0,
       [playerIds[1]]: 0,
     };
+    const selectedCharacters = characterIds ?? {
+      [playerIds[0]]: DEFAULT_CHARACTER_ID,
+      [playerIds[1]]: DEFAULT_CHARACTER_ID,
+    };
     const playerStates: { [pid: string]: PlayerState } = {
-      [playerIds[0]]: defaultPlayerState(),
-      [playerIds[1]]: defaultPlayerState(),
+      [playerIds[0]]: defaultPlayerState(selectedCharacters[playerIds[0]]),
+      [playerIds[1]]: defaultPlayerState(selectedCharacters[playerIds[1]]),
     };
     const activePlayer = playerIds[0];
 
@@ -315,10 +336,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores,
       activePlayer,
       playerStates,
-      characterIds: characterIds ?? {
-        [playerIds[0]]: "cat",
-        [playerIds[1]]: "cat",
-      },
+      characterIds: selectedCharacters,
       startedAt,
       tickInterval,
       extraTurnsRemaining: 0,
@@ -357,6 +375,11 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     if (Object.prototype.hasOwnProperty.call(state.playerStates, oldPlayerId)) {
       state.playerStates[newPlayerId] = state.playerStates[oldPlayerId]!;
       delete state.playerStates[oldPlayerId];
+    }
+
+    if (Object.prototype.hasOwnProperty.call(state.characterIds, oldPlayerId)) {
+      state.characterIds[newPlayerId] = state.characterIds[oldPlayerId]!;
+      delete state.characterIds[oldPlayerId];
     }
   }
 
@@ -998,6 +1021,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       scores: { ...state.scores },
       activePlayer: state.activePlayer,
       playerStates: this._copyPlayerStates(state),
+      characterIds: { ...state.characterIds },
       extraTurnsRemaining: state.extraTurnsRemaining,
     };
   }

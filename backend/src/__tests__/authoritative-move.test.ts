@@ -223,6 +223,8 @@ describe("server-authoritative PvP move handler", () => {
     expect("boardGrid" in mA).toBe(false);
     expect(Array.isArray(mA.board)).toBe(true);
     expect(mA.board).toHaveLength(BOARD_WIDTH * BOARD_HEIGHT);
+    expect(mA.characters?.[mA.myPlayerId]).toBe("cat");
+    expect(mA.characters?.[mA.opponentId]).toBe("cat");
     // Both clients receive the same board
     expect(mA.board).toEqual(mB.board);
   });

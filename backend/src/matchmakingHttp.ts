@@ -304,6 +304,10 @@ async function handleConfirm(
 
   const result = matchmaking.confirm(userId, characterId);
   if ("error" in result) {
+    if (result.error === "unknown_character") {
+      sendJson(res, 400, { code: "BAD_CHARACTER_ID", message: "Unknown character" });
+      return;
+    }
     sendJson(res, 404, { code: "NOT_PAIRED", message: "No pending match to confirm" });
     return;
   }

@@ -2,6 +2,7 @@ import type { RoomManager, Room } from "./RoomManager";
 import type { BotManager } from "./BotManager";
 import { sign as signRoomToken } from "./RoomTokenSigner";
 import { BOT_USER_ID, BOT_WAIT_MS, ROOM_TOKEN_TTL_MS } from "./constants";
+import { DEFAULT_CHARACTER_ID, getCharacter } from "./character/registry";
 
 export type MatchmakingMode = "turn_based" | "pve";
 
@@ -100,13 +101,19 @@ export class MatchmakingService {
   confirm(
     userId: string,
     characterId: string
-  ): MatchmakingResult | { error: "not_paired" } {
+  ): MatchmakingResult | { error: "not_paired" | "unknown_character" } {
     const info = this.paired.get(userId);
     if (!info) return { error: "not_paired" };
 
+    try {
+      getCharacter(characterId);
+    } catch {
+      return { error: "unknown_character" };
+    }
+
     this.paired.delete(userId);
-    // TODO: store characterId per-player when roster expands beyond cat.
-    // For now all players use "cat".
+    info.room.characterIds ??= [DEFAULT_CHARACTER_ID, DEFAULT_CHARACTER_ID];
+    info.room.characterIds[info.slot] = characterId;
 
     return this._signForSlot(info.room, info.slot, info.mode, info.opponent);
   }

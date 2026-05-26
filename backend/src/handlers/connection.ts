@@ -26,6 +26,16 @@ function connectedSlotPlayers(players: string[]): players is [string, string] {
   return Boolean(players[0] && players[1]);
 }
 
+function characterMapForRoom(room: { players: string[]; characterIds?: [string, string] }): Record<string, string> {
+  const out: Record<string, string> = {};
+  const ids = room.characterIds ?? ["cat", "cat"];
+  for (let i = 0; i < room.players.length; i++) {
+    const playerId = room.players[i];
+    if (playerId) out[playerId] = ids[i] ?? "cat";
+  }
+  return out;
+}
+
 export function registerConnectionHandler(io: Server, ctx: ServerContext): void {
   io.on("connection", (socket: Socket) => {
     console.log(`[connect] ${socket.id}`);
@@ -78,7 +88,8 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
               room.id,
               [humanPlayerId, BOT_ID],
               room.originalSeed ?? room.seed,
-              room.gameMode
+              room.gameMode,
+              characterMapForRoom(room)
             );
           } else if (isBotOpponent) {
             // pve bot rooms use TimerManager (unchanged path).
@@ -111,7 +122,8 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
               room.id,
               [p0, p1],
               room.originalSeed ?? room.seed,
-              room.gameMode
+              room.gameMode,
+              characterMapForRoom(room)
             );
           } else if (connectedSlotPlayers(room.players)) {
             // pve fallback (non-bot, non-turn_based): keep TimerManager path.
@@ -135,6 +147,7 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
           }
 
           const initialPlayerStates = ctx.socketBridge.getPlayerStates(room.id);
+          const characters = characterMapForRoom(room);
           for (const pid of room.players) {
             if (!pid) continue;
             if (pid === BOT_ID) continue;
@@ -158,6 +171,7 @@ export function registerConnectionHandler(io: Server, ctx: ServerContext): void 
               ...(!isTurnBased && { seed: room.seed, moves: room.moves }),
               // Initial stats so the HUD can render full bars immediately.
               ...(initialPlayerStates && { playerStates: initialPlayerStates }),
+              characters,
             });
           }
 
