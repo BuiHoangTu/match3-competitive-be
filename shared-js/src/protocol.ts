@@ -37,22 +37,16 @@ export interface BoardDeltaMoveResolvedPayload {
   skillId: 0 | string;
   /** Positional action params: normal_move = [c1, r1, c2, r2]. */
   actionInput: number[];
-  boardVersion?: number;
+  boardVersion: number;
   playerId: string;
-  /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
-  activePlayerId: string;
-  /** Server-authored extra turns still available to the active player. */
+  /** Who acts next after this resolution. Replaces turn_changed. */
+  nextPlayerId: string;
+  /** Total turns available to nextPlayerId, including the current turn. */
   turnsRemaining: number;
-  /** Number of 4+ match lines earned this resolution. */
-  extraTurnsEarned?: number;
   serverReceivedAt?: number;
-  generatedTiles?: number[];
-  playerStates?: Record<string, PlayerState>;
-  boardHash?: string;
-  // Skill-specific fields (type === "skill")
-  damageDealt?: number;
-  healedAmount?: number;
-  consumedTurn?: boolean;
+  generatedTiles: number[];
+  playerStates: Record<string, PlayerState>;
+  boardHash: string;
 }
 
 /** Start/rejoin snapshot for the Flutter-native online client. */
@@ -123,32 +117,28 @@ export interface MoveResolvedPayload {
   actionInput: number[];
   /** The player who made the move. */
   playerId: string;
-  /** Whose turn it is AFTER this resolution. Replaces turn_changed. */
-  activePlayerId: string;
-  /** Server-authored extra turns still available to the active player. */
+  /** Who acts next after this resolution. Replaces turn_changed. */
+  nextPlayerId: string;
+  /** Total turns available to nextPlayerId, including the current turn. */
   turnsRemaining: number;
-  /** Number of 4+ match lines earned this resolution. */
-  extraTurnsEarned?: number;
   /** Server wall-clock ms when the move event reached the backend. */
   serverReceivedAt?: number;
   /** Monotonic flat-board version after this resolution. */
-  boardVersion?: number;
+  boardVersion: number;
   /** Cascade-by-cascade animation data, private to the server/service layer. */
   steps?: ResolvedStepWire[];
   /** Generated replacement tiles in deterministic refill order. */
-  generatedTiles?: number[];
+  generatedTiles: number[];
   /** Final board after all cascades have settled. Authoritative truth. */
-  finalGrid?: number[][];
+  finalGrid: number[][];
   /** RNG state after the resolution — used for snapshot rejoin. */
-  rngState?: number;
+  rngState: number;
   /** Score delta for this move (added to playerId's running total). */
   pointsEarned?: number;
   /** Updated per-player running totals after this move. */
   scores?: { [playerId: string]: number };
-  // Skill-specific fields
-  damageDealt?: number;
-  healedAmount?: number;
-  consumedTurn?: boolean;
+  /** Hash of boardVersion + final board for deterministic replay checks. */
+  boardHash: string;
 }
 
 /**

@@ -290,8 +290,9 @@ describe("server-authoritative PvP move handler", () => {
       expect(resolved.skillId).toBe(0);
       expect(resolved.actionInput).toEqual([swap.c1, swap.r1, swap.c2, swap.r2]);
       expect(resolved.playerId).toBe(firstPlayerSocket.id);
-      expect([sockA.id, sockB.id]).toContain(resolved.activePlayerId);
+      expect([sockA.id, sockB.id]).toContain(resolved.nextPlayerId);
       expect(typeof resolved.turnsRemaining).toBe("number");
+      expect(resolved.turnsRemaining).toBeGreaterThanOrEqual(1);
       expect(resolved.boardVersion).toBeGreaterThan(mA.boardVersion ?? 1);
       expect("steps" in resolved).toBe(false);
       expect(Array.isArray(resolved.generatedTiles)).toBe(true);
@@ -406,7 +407,7 @@ describe("server-authoritative PvP move handler", () => {
     const p1Socket = mA.firstPlayerId === mA.myPlayerId ? sockA : sockB;
     const p2Socket = p1Socket === sockA ? sockB : sockA;
 
-    // Move 1 by p1 — move_resolved now carries activePlayerId (replaces turn_changed).
+    // Move 1 by p1 — move_resolved now carries nextPlayerId (replaces turn_changed).
     // A 4+ match may earn extra turns, so the active player might stay the same.
     let currentGrid = gridFromFlatBoard(mA);
     const swap1 = findMatchingSwap(currentGrid);
@@ -416,12 +417,12 @@ describe("server-authoritative PvP move handler", () => {
     p1Socket.emit("move", { roomId: mA.roomId, ...swap1 });
     const resolved1 = await resolved1Promise;
 
-    // activePlayerId on move_resolved tells whose turn it is now
-    expect([p1Socket.id, p2Socket.id]).toContain(resolved1.activePlayerId);
+    // nextPlayerId on move_resolved tells whose turn it is now
+    expect([p1Socket.id, p2Socket.id]).toContain(resolved1.nextPlayerId);
     currentGrid = finalGridFromResolved(currentGrid, resolved1);
 
     // Move 2: whoever is now active makes the next move
-    const activeSocket2 = resolved1.activePlayerId === p1Socket.id ? p1Socket : p2Socket;
+    const activeSocket2 = resolved1.nextPlayerId === p1Socket.id ? p1Socket : p2Socket;
     const activeSockId2 = activeSocket2 === sockA ? sockA : sockB;
     const swap2 = findMatchingSwap(currentGrid);
     if (!swap2) return; // Board may be in a state with no valid swaps after cascade
@@ -430,7 +431,7 @@ describe("server-authoritative PvP move handler", () => {
     activeSocket2.emit("move", { roomId: mA.roomId, ...swap2 });
     const resolved2 = await resolved2Promise;
 
-    expect([p1Socket.id, p2Socket.id]).toContain(resolved2.activePlayerId);
+    expect([p1Socket.id, p2Socket.id]).toContain(resolved2.nextPlayerId);
   });
 
   it("bot fallback in turn_based uses the same board-delta judge path", async () => {
@@ -467,7 +468,7 @@ describe("server-authoritative PvP move handler", () => {
       currentGrid = finalGridFromResolved(currentGrid, humanResolved);
 
       // Check if turn switched to bot
-      if (humanResolved.activePlayerId === BOT_ID) {
+      if (humanResolved.nextPlayerId === BOT_ID) {
         // Wait for bot's move
         botResolved = await waitForEventFilter<BoardDeltaMoveResolvedPayload>(
           socket,
@@ -552,10 +553,8 @@ describe("snapshot rejoin for turn_based rooms (D02 resume path)", () => {
       currentGrid = finalGridFromResolved(currentGrid, resolved);
       playedAnyMove = true;
 
-      // Track whose turn is next based on activePlayerId from move_resolved
-      if (resolved.activePlayerId) {
-        currentPlayerSocket = resolved.activePlayerId === p1Socket.id ? p1Socket : p2Socket;
-      }
+      // Track whose turn is next based on nextPlayerId from move_resolved
+      currentPlayerSocket = resolved.nextPlayerId === p1Socket.id ? p1Socket : p2Socket;
     }
 
     if (!playedAnyMove) {

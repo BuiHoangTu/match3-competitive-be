@@ -90,22 +90,18 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     skillId: 0 | string;
     actionInput: number[];
     playerId: string;
-    activePlayerId: string;
+    nextPlayerId: string;
     turnsRemaining: number;
-    extraTurnsEarned: number;
     serverReceivedAt: number;
-    boardVersion?: number;
+    boardVersion: number;
     steps?: ResolvedStepWire[];
-    generatedTiles?: number[];
-    finalGrid?: number[][];
-    rngState?: number;
+    generatedTiles: number[];
+    finalGrid: number[][];
+    rngState: number;
     pointsEarned?: number;
     scores?: { [playerId: string]: number };
     playerStates: { [playerId: string]: PlayerState };
-    boardHash?: string;
-    damageDealt?: number;
-    healedAmount?: number;
-    consumedTurn?: boolean;
+    boardHash: string;
   };
   move_rejected: {
     roomId: string;
@@ -463,7 +459,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     // Compute extra turns from 4+ match lines
     const earned = extraTurnsFromMatches(steps.flatMap((s) => s.matches));
     state.extraTurnsRemaining = Math.max(state.extraTurnsRemaining - 1, 0) + earned;
-    const extraTurnsEarned = earned;
+    const turnsRemaining = () => state.extraTurnsRemaining + 1;
 
     // ── Apply per-step tile effects ──────────────────────────────────────────
     // For each cascade step, sample the symbols that were matched BEFORE removal.
@@ -534,9 +530,8 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         skillId: 0,
         actionInput: [c1, r1, c2, r2],
         playerId,
-        activePlayerId: state.activePlayer ?? playerId,
-        turnsRemaining: state.extraTurnsRemaining,
-        extraTurnsEarned,
+        nextPlayerId: state.activePlayer ?? playerId,
+        turnsRemaining: turnsRemaining(),
         serverReceivedAt,
         boardVersion: state.boardVersion,
         steps: wireSteps,
@@ -552,21 +547,9 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       return;
     }
 
-    if (!hasLegalMove(state.boardGrid)) {
-      const replacement = createPlayableReplacement(state.rngState);
-      state.boardGrid = replacement.grid;
-      state.rngState = replacement.rngState;
-      state.boardVersion += 1;
-      this.emit("board_replaced", {
-        roomId,
-        reason: "no_legal_moves",
-        boardVersion: state.boardVersion,
-        board: flattenGrid(state.boardGrid),
-        boardGrid: state.boardGrid,
-        rngState: state.rngState,
-        playerStates: this._copyPlayerStates(state),
-      });
-    }
+    const pendingReplacement = !hasLegalMove(state.boardGrid)
+      ? createPlayableReplacement(state.rngState)
+      : null;
 
     // Switch active player only if no extra turns remaining
     if (state.extraTurnsRemaining <= 0) {
@@ -574,16 +557,15 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       state.activePlayer = nextPlayer;
     }
 
-    // Emit move_resolved AFTER turn switch so activePlayerId reflects the next player.
+    // Emit move_resolved AFTER turn switch so nextPlayerId reflects who acts next.
     this.emit("move_resolved", {
       roomId,
       type: "normal_move",
       skillId: 0,
       actionInput: [c1, r1, c2, r2],
       playerId,
-      activePlayerId: state.activePlayer ?? playerId,
-      turnsRemaining: state.extraTurnsRemaining,
-      extraTurnsEarned,
+      nextPlayerId: state.activePlayer ?? playerId,
+      turnsRemaining: turnsRemaining(),
       serverReceivedAt,
       boardVersion: state.boardVersion,
       steps: wireSteps,
@@ -595,6 +577,21 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       playerStates: this._copyPlayerStates(state),
       boardHash: boardHash(state.boardVersion, finalGrid),
     });
+
+    if (pendingReplacement) {
+      state.boardGrid = pendingReplacement.grid;
+      state.rngState = pendingReplacement.rngState;
+      state.boardVersion += 1;
+      this.emit("board_replaced", {
+        roomId,
+        reason: "no_legal_moves",
+        boardVersion: state.boardVersion,
+        board: flattenGrid(state.boardGrid),
+        boardGrid: state.boardGrid,
+        rngState: state.rngState,
+        playerStates: this._copyPlayerStates(state),
+      });
+    }
   }
 
   /**
@@ -660,7 +657,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     const opponentId = state.playerIds.find((p) => p !== playerId) ?? playerId;
     let oppStats = state.playerStates[opponentId]!;
     let totalDamage = 0;
-    let totalHealed = 0;
+    const skillGeneratedTiles: number[] = [];
 
     // Resolve effects in order
     for (const effect of skill.effects) {
@@ -685,9 +682,6 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
             ...newStats,
             [effect.stat]: Math.min(max, before + amount),
           };
-          if (effect.target === "self") {
-            totalHealed += this._statValue(newStats, effect.stat) - before;
-          }
         }
 
         if (effect.target === "self") {
@@ -725,6 +719,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         );
         casterStats = activationResult.casterStats;
         oppStats = activationResult.oppStats;
+        skillGeneratedTiles.push(...activationResult.generatedTiles);
       }
     }
 
@@ -754,19 +749,15 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       actionInput:
         targetRow !== undefined && targetCol !== undefined ? [targetCol, targetRow] : [],
       playerId,
-      activePlayerId: state.activePlayer ?? playerId,
-      turnsRemaining: state.extraTurnsRemaining,
-      extraTurnsEarned: 0,
+      nextPlayerId: state.activePlayer ?? playerId,
+      turnsRemaining: state.extraTurnsRemaining + 1,
       serverReceivedAt,
-      ...(boardChanged && {
-        boardVersion: state.boardVersion,
-        finalGrid: state.boardGrid,
-        rngState: state.rngState,
-      }),
+      boardVersion: state.boardVersion,
+      generatedTiles: boardChanged ? skillGeneratedTiles : [],
+      finalGrid: state.boardGrid,
+      rngState: state.rngState,
+      boardHash: boardHash(state.boardVersion, state.boardGrid),
       playerStates: this._copyPlayerStates(state),
-      damageDealt: totalDamage,
-      healedAmount: totalHealed,
-      consumedTurn: skill.consumesTurn,
     });
 
     // HP death check
@@ -838,9 +829,9 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     casterStats: PlayerState,
     oppStats: PlayerState,
     cells: Array<{ row: number; col: number }>
-  ): { casterStats: PlayerState; oppStats: PlayerState } {
+  ): { casterStats: PlayerState; oppStats: PlayerState; generatedTiles: number[] } {
     if (cells.length === 0) {
-      return { casterStats, oppStats };
+      return { casterStats, oppStats, generatedTiles: [] };
     }
 
     // Count tile types from activated cells for per-tile effects
@@ -858,6 +849,10 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     const tileResult = applyTileEffects(casterStats, oppStats, counts);
     casterStats = tileResult.self;
     oppStats = tileResult.opponent;
+
+    if (activatedSymbols.length === 0) {
+      return { casterStats, oppStats, generatedTiles: [] };
+    }
 
     // After clearing, apply gravity + refill, then run cascade.
     // resolveBoardAnimated starts by finding matches — if we just cleared
@@ -882,16 +877,20 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     }
 
     // Refill empty cells with new tiles
+    const generatedTiles: number[] = [];
     for (let c = 0; c < width; c++) {
       for (let r = height - 1; r >= 0; r--) {
         if (state.boardGrid[r]![c] === -1) {
-          state.boardGrid[r]![c] = Math.floor(rng.next() * NUM_SYMBOLS);
+          const tile = Math.floor(rng.next() * NUM_SYMBOLS);
+          state.boardGrid[r]![c] = tile;
+          generatedTiles.push(tile);
         }
       }
     }
 
     // Now run the cascade loop (find matches → remove → gravity → refill → repeat)
     const { grid: finalGrid, steps } = resolveBoardAnimated(state.boardGrid, rng.next);
+    generatedTiles.push(...generatedTilesFromSteps(steps));
     state.boardGrid = finalGrid;
     state.boardVersion += 1;
     state.rngState = rng.state();
@@ -914,7 +913,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       }
     }
 
-    return { casterStats, oppStats };
+    return { casterStats, oppStats, generatedTiles };
   }
 
   /**

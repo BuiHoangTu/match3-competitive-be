@@ -141,10 +141,10 @@ describe("playerStates integration", () => {
       atk: number;
     };
 
-    // move_resolved now carries playerStates and activePlayerId (replaces turn_changed)
+    // move_resolved now carries playerStates and nextPlayerId (replaces turn_changed)
     const [resolvedA, resolvedB] = await Promise.all([
-      waitForEvent<{ playerStates: Record<string, FullPlayerState>; activePlayerId?: string }>(sockA, "move_resolved"),
-      waitForEvent<{ playerStates: Record<string, FullPlayerState>; activePlayerId?: string }>(sockB, "move_resolved"),
+      waitForEvent<{ playerStates: Record<string, FullPlayerState>; nextPlayerId: string }>(sockA, "move_resolved"),
+      waitForEvent<{ playerStates: Record<string, FullPlayerState>; nextPlayerId: string }>(sockB, "move_resolved"),
       (async () => { firstPlayerSocket.emit("move", { roomId: mA.roomId, ...swap }); })(),
     ]);
 
@@ -152,7 +152,7 @@ describe("playerStates integration", () => {
     expect(JSON.stringify(resolvedA.playerStates)).toBe(JSON.stringify(resolvedB.playerStates));
 
     // move_resolved now carries whose turn it is
-    expect(resolvedA.activePlayerId).toBeDefined();
+    expect(resolvedA.nextPlayerId).toBeDefined();
 
     // Full shape validation: health/mana/stamina within bounds, level/exp present
     for (const ps of Object.values(resolvedA.playerStates)) {

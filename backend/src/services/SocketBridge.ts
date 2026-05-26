@@ -228,7 +228,7 @@ export class SocketBridge {
         if (payload.boardVersion != null) room.boardVersion = payload.boardVersion;
         if (payload.rngState != null) room.rngState = payload.rngState;
         if (payload.scores) room.scores = { ...payload.scores };
-        if (payload.activePlayerId) room.activePlayer = payload.activePlayerId;
+        room.activePlayer = payload.nextPlayerId;
       }
 
       const normalMoveInput =
@@ -261,16 +261,12 @@ export class SocketBridge {
           actionInput: payload.actionInput,
           boardVersion: payload.boardVersion,
           playerId: payload.playerId,
-          activePlayerId: payload.activePlayerId,
+          nextPlayerId: payload.nextPlayerId,
           turnsRemaining: payload.turnsRemaining,
-          extraTurnsEarned: payload.extraTurnsEarned,
           serverReceivedAt: payload.serverReceivedAt,
           generatedTiles: payload.generatedTiles,
           playerStates: payload.playerStates,
           boardHash: payload.boardHash,
-          damageDealt: payload.damageDealt,
-          healedAmount: payload.healedAmount,
-          consumedTurn: payload.consumedTurn,
         });
 
         if (move) {
@@ -281,7 +277,7 @@ export class SocketBridge {
 
         // Schedule bot turn if the bot is now active (covers both normal
         // moves and skills that leave the bot as active player).
-        if (payload.activePlayerId === BOT_ID) {
+        if (payload.nextPlayerId === BOT_ID) {
           this.ctx.botManager.scheduleTurnBasedBotTurn(payload.roomId, (botMove) => {
             this.handleBotMove(payload.roomId, botMove);
           });
@@ -315,7 +311,7 @@ export class SocketBridge {
     });
 
     // Kept for backward compatibility with older clients. New clients should
-    // prefer move_resolved.activePlayerId. Bot scheduling now lives in the
+    // prefer move_resolved.nextPlayerId. Bot scheduling now lives in the
     // move_resolved handler.
     this.service.on("turn_changed", (payload) => {
       const { roomId, activePlayer, playerStates, serverReceivedAt } = payload;

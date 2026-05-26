@@ -246,7 +246,7 @@ export async function runLatencyHarness(
     };
 
     // Helper: returns a promise resolving when `move_resolved` fires with
-    // `activePlayerId === expected` on the given client. (replaces turn_changed)
+    // `nextPlayerId === expected` on the given client. (replaces turn_changed)
     function waitForTurn(
       client: DelayedClient,
       expectedActiveId: string
@@ -254,7 +254,7 @@ export async function runLatencyHarness(
       return client
         .onFilter("move_resolved", (args) => {
           const mr = args[0] as BoardDeltaMoveResolvedPayload;
-          return mr.activePlayerId === expectedActiveId;
+          return mr.nextPlayerId === expectedActiveId;
         })
         .then(() => undefined);
     }
@@ -317,7 +317,7 @@ export async function runLatencyHarness(
       const opponentId = currentClient === a ? mB.myPlayerId : mA.myPlayerId;
 
       // Race move_resolved against game_over to avoid hanging on HP-death end.
-      // move_resolved now carries activePlayerId, replacing turn_changed.
+      // move_resolved now carries nextPlayerId, replacing turn_changed.
       const gameOverPromise = new Promise<"game_over">((resolve) => {
         currentClient.onFilter("game_over", () => true).then(() => resolve("game_over")).catch(() => undefined);
       });
@@ -363,14 +363,10 @@ export async function runLatencyHarness(
           `rtt=${t1 - t0}ms`
       );
 
-      // Use activePlayerId from move_resolved to determine next player
+      // Use nextPlayerId from move_resolved to determine next player
       // (handles extra turns from 4+ matches).
-      if (resolved.activePlayerId) {
-        currentClient = resolved.activePlayerId === mA.myPlayerId ? a : b;
-        nextClient = currentClient === a ? b : a;
-      } else {
-        [currentClient, nextClient] = [nextClient, currentClient];
-      }
+      currentClient = resolved.nextPlayerId === mA.myPlayerId ? a : b;
+      nextClient = currentClient === a ? b : a;
     }
 
     return {

@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { MatchEngineService, defaultPlayerState, type PlayerState } from "../services/MatchEngineService";
+import { MatchEngineService, boardHash, defaultPlayerState, type PlayerState } from "../services/MatchEngineService";
 import { findMatches } from "@match3/shared-js/engine/MatchEngine";
 import { DEFAULTS, createDefaultStats, countTilesByType, applyTileEffects } from "@match3/shared-js/engine/PlayerStats";
 import { TileType } from "@match3/shared-js/engine/TileType";
@@ -226,9 +226,8 @@ describe("MatchEngineService", () => {
       skillId: 0;
       actionInput: number[];
       playerId: string;
-      activePlayerId: string;
+      nextPlayerId: string;
       turnsRemaining: number;
-      extraTurnsEarned: number;
       roomId: string;
       boardVersion: number;
       steps: Array<{ newTilePositions: Array<{ row: number; col: number }> }>;
@@ -257,10 +256,8 @@ describe("MatchEngineService", () => {
     expect(r.scores[P1]).toBe(r.pointsEarned);
     expect(r.finalGrid.length).toBe(8);
     expect(r.playerStates[P1]).toBeDefined();
-    expect(typeof r.extraTurnsEarned).toBe("number");
-    expect(r.extraTurnsEarned).toBeGreaterThanOrEqual(0);
     expect(typeof r.turnsRemaining).toBe("number");
-    expect(r.turnsRemaining).toBeGreaterThanOrEqual(0);
+    expect(r.turnsRemaining).toBeGreaterThanOrEqual(1);
     // health starts at DEFAULTS.HEALTH (100). ATTACK tiles reduce it; HEAL tiles
     // restore it. On seed 42's first move we just check it's in valid range.
     expect(r.playerStates[P1]!.health).toBeGreaterThan(0);
@@ -269,9 +266,9 @@ describe("MatchEngineService", () => {
     expect(r.playerStates[P1]!.mana).toBeGreaterThanOrEqual(0);
     expect(r.playerStates[P1]!.mana).toBeLessThanOrEqual(DEFAULTS.MANA);
 
-    // move_resolved now carries activePlayerId (replaces turn_changed).
-    // activePlayerId may be P1 (extra turn from 4+ match) or P2 (normal switch).
-    expect([P1, P2]).toContain(r.activePlayerId);
+    // move_resolved now carries nextPlayerId (replaces turn_changed).
+    // nextPlayerId may be P1 (extra turn from 4+ match) or P2 (normal switch).
+    expect([P1, P2]).toContain(r.nextPlayerId);
   });
 
   it("valid move advances rngState and boardGrid", () => {
@@ -427,22 +424,25 @@ describe("MatchEngineService", () => {
     const skill = moveResolved[0] as {
       type: string;
       playerId: string;
-      activePlayerId: string;
+      nextPlayerId: string;
       turnsRemaining: number;
       skillId: string;
       actionInput: number[];
-      damageDealt: number;
-      consumedTurn: boolean;
+      boardVersion: number;
+      generatedTiles: number[];
+      boardHash: string;
       playerStates: Record<string, PlayerState>;
     };
     expect(skill.type).toBe("skill");
     expect(skill.playerId).toBe(P1);
-    expect(skill.activePlayerId).toBe(P1);
-    expect(skill.turnsRemaining).toBe(0);
+    expect(skill.nextPlayerId).toBe(P1);
+    expect(skill.turnsRemaining).toBe(1);
     expect(skill.skillId).toBe("scratch");
     expect(skill.actionInput).toEqual([]);
-    expect(skill.damageDealt).toBe(40);
-    expect(skill.consumedTurn).toBe(false);
+    expect(skill.generatedTiles).toEqual([]);
+    expect(skill.boardHash).toBe(
+      boardHash(skill.boardVersion, service.getSnapshot(ROOM_ID)!.boardGrid)
+    );
     expect(skill.playerStates[P1]!.mana).toBe(95);
     expect(skill.playerStates[P2]!.health).toBe(60);
     expect(service.getSnapshot(ROOM_ID)!.activePlayer).toBe(P1);
@@ -470,6 +470,46 @@ describe("MatchEngineService", () => {
     expect(rejected).toHaveLength(1);
     expect((rejected[0] as { reason: string }).reason).toBe("target_required");
     expect(service.getSnapshot(ROOM_ID)!.playerStates[P1]!.mana).toBe(100);
+  });
+
+  it("strong_bite includes deterministic board delta fields", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+    const state = (
+      service as unknown as {
+        rooms: Map<
+          string,
+          {
+            playerStates: Record<string, PlayerState>;
+          }
+        >;
+      }
+    ).rooms.get(ROOM_ID)!;
+    state.playerStates[P1] = { ...state.playerStates[P1]!, mana: 100 };
+
+    const moveResolved: unknown[] = [];
+    service.on("move_resolved", (p) => moveResolved.push(p));
+
+    service.submitSkill(ROOM_ID, P1, "strong_bite", 0, 0);
+
+    expect(moveResolved).toHaveLength(1);
+    const skill = moveResolved[0] as {
+      type: string;
+      skillId: string;
+      actionInput: number[];
+      boardVersion: number;
+      generatedTiles: number[];
+      boardHash: string;
+    };
+    const snapshot = service.getSnapshot(ROOM_ID)!;
+    expect(skill.type).toBe("skill");
+    expect(skill.skillId).toBe("strong_bite");
+    expect(skill.actionInput).toEqual([0, 0]);
+    expect(skill.boardVersion).toBe(snapshot.boardVersion);
+    expect(skill.generatedTiles.length).toBeGreaterThan(0);
+    expect(skill.generatedTiles.every(Number.isInteger)).toBe(true);
+    expect(skill.boardHash).toBe(
+      boardHash(snapshot.boardVersion, snapshot.boardGrid)
+    );
   });
 
   it("applies a consumed extra-turn move's tile effects to the submitting player", () => {
@@ -507,10 +547,12 @@ describe("MatchEngineService", () => {
     service.submitMove(ROOM_ID, P1, 0, 2, 1, 2);
 
     const e = resolved[0] as {
-      activePlayerId: string;
+      nextPlayerId: string;
+      turnsRemaining: number;
       playerStates: Record<string, PlayerState>;
     };
-    expect(e.activePlayerId).toBe(P2);
+    expect(e.nextPlayerId).toBe(P2);
+    expect(e.turnsRemaining).toBe(1);
     expect(e.playerStates[P1]!.health).toBe(DEFAULTS.HEALTH);
     expect(e.playerStates[P2]!.health).toBeLessThan(DEFAULTS.HEALTH);
   });
