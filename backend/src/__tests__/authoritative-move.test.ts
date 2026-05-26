@@ -297,7 +297,7 @@ describe("server-authoritative PvP move handler", () => {
     }
   });
 
-  it("invalid swap (no_match) emits move_rejected only to the offending socket", async () => {
+  it("fizzle swap emits swap_fizzled to the room and keeps the active player", async () => {
     const { sockA, sockB, mA } = await setup();
     const firstPlayerSocket = mA.firstPlayerId === mA.myPlayerId ? sockA : sockB;
     const otherSocket = firstPlayerSocket === sockA ? sockB : sockA;
@@ -309,17 +309,25 @@ describe("server-authoritative PvP move handler", () => {
       return;
     }
 
-    // The offending socket should get move_rejected; the other should NOT.
-    const rejectedPromise = waitForEvent<{ reason: string }>(firstPlayerSocket, "move_rejected");
-    let otherGotRejected = false;
-    otherSocket.once("move_rejected", () => { otherGotRejected = true; });
+    const fizzledPromise = waitForEvent<{
+      playerId: string;
+      r1: number;
+      c1: number;
+      r2: number;
+      c2: number;
+      playerStates: Record<string, { stamina: number }>;
+    }>(firstPlayerSocket, "swap_fizzled");
+    const otherFizzledPromise = waitForEvent(otherSocket, "swap_fizzled");
 
     firstPlayerSocket.emit("move", { roomId: mA.roomId, ...badSwap });
-    const rejected = await rejectedPromise;
+    const [fizzled] = await Promise.all([fizzledPromise, otherFizzledPromise]);
 
-    expect(rejected.reason).toBe("no_match");
-    await new Promise((r) => setTimeout(r, 100));
-    expect(otherGotRejected).toBe(false);
+    expect(fizzled.playerId).toBe(firstPlayerSocket.id);
+    expect(fizzled.r1).toBe(badSwap.r1);
+    expect(fizzled.c1).toBe(badSwap.c1);
+    expect(fizzled.r2).toBe(badSwap.r2);
+    expect(fizzled.c2).toBe(badSwap.c2);
+    expect(fizzled.playerStates[firstPlayerSocket.id]?.stamina).toBeLessThan(300_000);
   });
 
   it("wrong-turn move emits move_rejected { not_your_turn }", async () => {

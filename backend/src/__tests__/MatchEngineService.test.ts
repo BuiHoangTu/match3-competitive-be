@@ -281,7 +281,7 @@ describe("MatchEngineService", () => {
 
   // ── submitMove — rejected ──────────────────────────────────────────────────
 
-  it("no-match swap emits move_rejected { no_match }", () => {
+  it("no-match swap emits swap_fizzled and keeps the same turn", () => {
     service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
     const snap = service.getSnapshot(ROOM_ID)!;
     const badSwap = findNonMatchingSwap(snap.boardGrid);
@@ -290,13 +290,16 @@ describe("MatchEngineService", () => {
       return;
     }
 
-    const rejected: unknown[] = [];
-    service.on("move_rejected", (p) => rejected.push(p));
+    const fizzled: unknown[] = [];
+    service.on("swap_fizzled", (p) => fizzled.push(p));
 
     service.submitMove(ROOM_ID, P1, badSwap.r1, badSwap.c1, badSwap.r2, badSwap.c2);
+    const after = service.getSnapshot(ROOM_ID)!;
 
-    expect(rejected).toHaveLength(1);
-    expect((rejected[0] as { reason: string }).reason).toBe("no_match");
+    expect(fizzled).toHaveLength(1);
+    expect((fizzled[0] as { playerId: string }).playerId).toBe(P1);
+    expect(after.activePlayer).toBe(P1);
+    expect(after.playerStates[P1]!.stamina).toBeLessThan(snap.playerStates[P1]!.stamina);
   });
 
   it("out-of-turn move emits move_rejected { not_your_turn }", () => {

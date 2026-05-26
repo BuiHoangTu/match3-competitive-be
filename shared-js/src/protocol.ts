@@ -71,6 +71,16 @@ export interface BoardReplacedPayload extends FlatBoardWire {
   playerStates?: Record<string, PlayerState>;
 }
 
+/** Normal adjacent no-match swap. This is gameplay, not a protocol error. */
+export interface SwapFizzledPayload {
+  playerId: string;
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+  playerStates: Record<string, PlayerState>;
+}
+
 // ─── Server-authoritative PvP types ──────────────────────────────────────────
 
 /**

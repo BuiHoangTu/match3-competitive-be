@@ -34,6 +34,7 @@ import {
   type PlayerStats,
 } from "@match3/shared-js/engine/PlayerStats";
 import { isValidMove, validateProducesMatch } from "../validator";
+import { FIZZLE_STAMINA_MS } from "../constants";
 import type {
   ResolvedStepWire,
   LoseReason,
@@ -110,7 +111,16 @@ export interface MatchEngineEvents extends Record<string, unknown> {
   move_rejected: {
     roomId: string;
     playerId: string;
-    reason: "no_match" | "not_your_turn" | "out_of_bounds" | "non_adjacent";
+    reason: "not_your_turn" | "out_of_bounds" | "non_adjacent";
+  };
+  swap_fizzled: {
+    roomId: string;
+    playerId: string;
+    r1: number;
+    c1: number;
+    r2: number;
+    c2: number;
+    playerStates: { [playerId: string]: PlayerState };
   };
   turn_changed: {
     roomId: string;
@@ -419,7 +429,22 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
 
     // Engine-level: must produce a match
     if (!validateProducesMatch(state.boardGrid, r1, c1, r2, c2)) {
-      this.emit("move_rejected", { roomId, playerId, reason: "no_match" });
+      const current = state.playerStates[playerId];
+      if (current) {
+        state.playerStates[playerId] = tickStamina(current, FIZZLE_STAMINA_MS);
+      }
+      this.emit("swap_fizzled", {
+        roomId,
+        playerId,
+        r1,
+        c1,
+        r2,
+        c2,
+        playerStates: this._copyPlayerStates(state),
+      });
+      if (current && isDead(state.playerStates[playerId]!)) {
+        this.endMatchByTimeout(roomId, playerId);
+      }
       return;
     }
 

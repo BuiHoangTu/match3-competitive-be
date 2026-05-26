@@ -229,6 +229,17 @@ export class SocketBridge {
       logEvent("move_rejected", { matchId: roomId, playerId, reason });
     });
 
+    this.service.on("swap_fizzled", (payload) => {
+      this.io.to(payload.roomId).emit("swap_fizzled", {
+        playerId: payload.playerId,
+        r1: payload.r1,
+        c1: payload.c1,
+        r2: payload.r2,
+        c2: payload.c2,
+        playerStates: payload.playerStates,
+      });
+    });
+
     // Kept for backward compatibility with older clients. New clients should
     // prefer move_resolved.activePlayerId. Bot scheduling now lives in the
     // move_resolved handler.
