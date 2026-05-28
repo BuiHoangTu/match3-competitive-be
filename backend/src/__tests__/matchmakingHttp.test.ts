@@ -485,3 +485,48 @@ describe("GET /matchmaking/status", () => {
     expect(r.status).toBe(405);
   });
 });
+
+describe("HTTP CORS allowlist", () => {
+  let handle: ServerHandle;
+
+  beforeEach(async () => {
+    handle = await startServer(0);
+  });
+
+  afterEach(async () => {
+    await handle.close();
+  });
+
+  it("allows the deployed web origin with credentials", async () => {
+    const res = await fetch(`http://localhost:${handle.port}/healthz`, {
+      headers: { Origin: "https://match3.duckdns.org" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe(
+      "https://match3.duckdns.org"
+    );
+    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
+  });
+
+  it("allows the local web origin with credentials", async () => {
+    const res = await fetch(`http://localhost:${handle.port}/healthz`, {
+      headers: { Origin: "http://localhost:8080" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe(
+      "http://localhost:8080"
+    );
+    expect(res.headers.get("access-control-allow-credentials")).toBe("true");
+  });
+
+  it("does not echo unapproved origins", async () => {
+    const res = await fetch(`http://localhost:${handle.port}/healthz`, {
+      headers: { Origin: "https://evil.example" },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});

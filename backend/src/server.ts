@@ -68,7 +68,13 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
   const persistence = opts.persistence ?? NullPersistenceAdapter;
   const httpServer = createHttpServer();
   const io = new Server(httpServer, {
-    cors: { origin: "*" },
+    cors: {
+      origin: [
+        "https://match3.duckdns.org",
+        "http://localhost:8080",
+      ],
+      credentials: true,
+    },
   });
 
   if (process.env.REDIS_URL) {
