@@ -17,6 +17,8 @@ import type { MatchmakingService, MatchmakingMode } from "./MatchmakingService";
 import { AUTH_MISSING_TOKEN, AUTH_INVALID_TOKEN } from "./constants";
 import type { PersistenceAdapter } from "./persistence/PersistenceAdapter";
 import { deleteAccount } from "./persistence/AccountDeletion";
+import { getCharacter } from "./character/registry";
+import { deriveProgressView } from "./persistence/UserProgressStore";
 import * as metrics from "./metrics";
 import {
   type LocalAccountStore,
@@ -156,6 +158,16 @@ export function createMatchmakingHttpHandler(deps: MatchmakingHttpDeps) {
     // ── GET /user/history ──────────────────────────────────────────────────────
     if (url.startsWith("/user/history")) {
       await handleGetHistory(deps, req, res);
+      return;
+    }
+
+    // ── /user/progress ─────────────────────────────────────────────────────────
+    if (url === "/user/progress") {
+      await handleGetProgress(deps, req, res);
+      return;
+    }
+    if (url === "/user/progress/default-character") {
+      await handleSetDefaultCharacter(deps, req, res);
       return;
     }
 
@@ -324,6 +336,12 @@ async function handleConfirm(
     return;
   }
 
+  try {
+    await deps.persistence.userProgressStore.setDefaultCharacter(userId, characterId);
+  } catch (err) {
+    console.error("[user_progress] set default failed:", (err as Error).message);
+  }
+
   sendJson(res, 200, {
     roomToken: result.roomToken,
     expiresAt: result.expiresAt,
@@ -332,6 +350,94 @@ async function handleConfirm(
     opponent: result.opponent,
     slot: result.slot,
   });
+}
+
+async function handleGetProgress(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== "GET") {
+    sendJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+
+  const userId = await verifiedUserId(req, res);
+  if (!userId) return;
+
+  try {
+    const row =
+      (await deps.persistence.userProgressStore.get(userId)) ??
+      (await deps.persistence.userProgressStore.addXp(userId, 0));
+    sendJson(res, 200, deriveProgressView(row));
+  } catch (err) {
+    console.error("[user_progress] get failed:", (err as Error).message);
+    sendJson(res, 503, { code: "DB_ERROR", message: "Failed to fetch progress" });
+  }
+}
+
+async function handleSetDefaultCharacter(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== "POST") {
+    sendJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+
+  const userId = await verifiedUserId(req, res);
+  if (!userId) return;
+
+  let body: unknown = {};
+  try {
+    const raw = await readBody(req);
+    body = raw ? JSON.parse(raw) : {};
+  } catch {
+    sendJson(res, 400, { code: "BAD_BODY" });
+    return;
+  }
+
+  const characterId = (body as { characterId?: unknown }).characterId;
+  if (typeof characterId !== "string" || !characterId) {
+    sendJson(res, 400, { code: "BAD_CHARACTER_ID" });
+    return;
+  }
+  try {
+    getCharacter(characterId);
+  } catch {
+    sendJson(res, 400, { code: "BAD_CHARACTER_ID", message: "Unknown character" });
+    return;
+  }
+
+  try {
+    const row = await deps.persistence.userProgressStore.setDefaultCharacter(
+      userId,
+      characterId
+    );
+    sendJson(res, 200, deriveProgressView(row));
+  } catch (err) {
+    console.error("[user_progress] set default failed:", (err as Error).message);
+    sendJson(res, 503, { code: "DB_ERROR", message: "Failed to update progress" });
+  }
+}
+
+async function verifiedUserId(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<string | null> {
+  const token = extractBearerToken(req);
+  try {
+    const verified = await verifyToken(token);
+    return verified.userId;
+  } catch (err) {
+    if (err instanceof AuthError) {
+      sendJson(res, 401, { code: err.code, message: err.message });
+    } else {
+      sendJson(res, 401, { code: AUTH_INVALID_TOKEN, message: "Auth failed" });
+    }
+    return null;
+  }
 }
 
 async function handleResume(

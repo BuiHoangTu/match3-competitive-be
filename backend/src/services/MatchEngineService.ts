@@ -31,6 +31,7 @@ import {
   countTilesByType,
   tickStamina,
   isDead,
+  levelUpIfReady,
   type PlayerStats,
 } from "@match3/shared-js/engine/PlayerStats";
 import { isValidMove, validateProducesMatch } from "../validator";
@@ -75,6 +76,14 @@ export function defaultPlayerState(characterId: string = DEFAULT_CHARACTER_ID): 
   }
 }
 
+export function defaultPlayerStateForXp(
+  xp: number,
+  characterId: string = DEFAULT_CHARACTER_ID
+): PlayerState {
+  const base = defaultPlayerState(characterId);
+  return levelUpIfReady({ ...base, exp: Math.max(0, Math.floor(xp)) }).stats;
+}
+
 // ─── Event map ───────────────────────────────────────────────────────────────
 
 export interface MatchEngineEvents extends Record<string, unknown> {
@@ -115,6 +124,12 @@ export interface MatchEngineEvents extends Record<string, unknown> {
     c1: number;
     r2: number;
     c2: number;
+    playerStates: { [playerId: string]: PlayerState };
+  };
+  level_up: {
+    roomId: string;
+    playerId: string;
+    newLevel: number;
     playerStates: { [playerId: string]: PlayerState };
   };
   turn_changed: {
@@ -482,6 +497,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     // Per-step stats AFTER each cascade's effects, for the wire payload so
     // clients can animate HUD bars in lockstep with each cascade flash.
     const perStepStates: Array<Record<string, PlayerState>> = [];
+    let leveledUp = false;
 
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i]!;
@@ -496,6 +512,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       const result = applyTileEffects(selfStats, oppStats, counts);
       selfStats = result.self;
       oppStats = result.opponent;
+      if (result.leveledUp) leveledUp = true;
 
       perStepStates.push({
         [playerId]: { ...selfStats },
@@ -516,6 +533,10 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     // Persist updated stats back into the room.
     state.playerStates[playerId] = selfStats;
     state.playerStates[opponentId] = oppStats;
+
+    if (leveledUp) {
+      this._emitLevelUp(roomId, state, playerId);
+    }
 
     const wireSteps: ResolvedStepWire[] = steps.map((step, i) => ({
       ...toWireStep(step),
@@ -658,6 +679,7 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     let oppStats = state.playerStates[opponentId]!;
     let totalDamage = 0;
     const skillGeneratedTiles: number[] = [];
+    let leveledUp = false;
 
     // Resolve effects in order
     for (const effect of skill.effects) {
@@ -720,12 +742,17 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         casterStats = activationResult.casterStats;
         oppStats = activationResult.oppStats;
         skillGeneratedTiles.push(...activationResult.generatedTiles);
+        if (activationResult.leveledUp) leveledUp = true;
       }
     }
 
     // Persist stats
     state.playerStates[playerId] = casterStats;
     state.playerStates[opponentId] = oppStats;
+
+    if (leveledUp) {
+      this._emitLevelUp(roomId, state, playerId);
+    }
 
     // Switch turn if skill consumes the turn
     if (skill.consumesTurn) {
@@ -829,9 +856,14 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     casterStats: PlayerState,
     oppStats: PlayerState,
     cells: Array<{ row: number; col: number }>
-  ): { casterStats: PlayerState; oppStats: PlayerState; generatedTiles: number[] } {
+  ): {
+    casterStats: PlayerState;
+    oppStats: PlayerState;
+    generatedTiles: number[];
+    leveledUp: boolean;
+  } {
     if (cells.length === 0) {
-      return { casterStats, oppStats, generatedTiles: [] };
+      return { casterStats, oppStats, generatedTiles: [], leveledUp: false };
     }
 
     // Count tile types from activated cells for per-tile effects
@@ -849,9 +881,10 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
     const tileResult = applyTileEffects(casterStats, oppStats, counts);
     casterStats = tileResult.self;
     oppStats = tileResult.opponent;
+    let leveledUp = tileResult.leveledUp;
 
     if (activatedSymbols.length === 0) {
-      return { casterStats, oppStats, generatedTiles: [] };
+      return { casterStats, oppStats, generatedTiles: [], leveledUp };
     }
 
     // After clearing, apply gravity + refill, then run cascade.
@@ -910,10 +943,11 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
         const cascadeResult = applyTileEffects(casterStats, oppStats, cascadeCounts);
         casterStats = cascadeResult.self;
         oppStats = cascadeResult.opponent;
+        if (cascadeResult.leveledUp) leveledUp = true;
       }
     }
 
-    return { casterStats, oppStats, generatedTiles };
+    return { casterStats, oppStats, generatedTiles, leveledUp };
   }
 
   /**
@@ -1076,6 +1110,21 @@ export class MatchEngineService extends TypedEmitter<MatchEngineEvents> {
       copy[pid] = { ...ps };
     }
     return copy;
+  }
+
+  private _emitLevelUp(
+    roomId: string,
+    state: MatchState,
+    playerId: string
+  ): void {
+    const playerState = state.playerStates[playerId];
+    if (!playerState) return;
+    this.emit("level_up", {
+      roomId,
+      playerId,
+      newLevel: playerState.lv,
+      playerStates: this._copyPlayerStates(state),
+    });
   }
 
   private _appendAction(state: MatchState, now: number, action: string): void {

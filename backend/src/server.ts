@@ -120,6 +120,7 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
   registerMatchmakingSocketHandlers(mmNamespace, {
     matchmaking,
     roomManager,
+    persistence,
     matchSocketRegistry,
   });
 

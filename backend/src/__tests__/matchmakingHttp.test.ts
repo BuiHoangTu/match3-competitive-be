@@ -16,6 +16,8 @@ import {
 } from "../AuthMiddleware";
 import { verify as verifyRoomToken } from "../RoomTokenSigner";
 import { BOT_WAIT_MS } from "../constants";
+import { NullPersistenceAdapter } from "../persistence/PersistenceAdapter";
+import { InMemoryUserProgressStore } from "../persistence/UserProgressStore";
 
 interface JoinResponse {
   roomToken: string;
@@ -340,6 +342,104 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
     expect(body.mode).toBe("pve");
     expect(body.joinKind).toBe("reconnect");
     expect(body.reconnected).toBe(true);
+  });
+});
+
+describe("user progress APIs — v0.8", () => {
+  let handle: ServerHandle;
+  let progressStore: InMemoryUserProgressStore;
+
+  beforeEach(async () => {
+    clearTokenCache();
+    setExternalTokenVerifierForTests(async (token: string) => {
+      if (token === "BAD") throw new Error("invalid");
+      return { userId: `user:${token}`, exp: Math.floor(Date.now() / 1000) + 3600 };
+    });
+    progressStore = new InMemoryUserProgressStore();
+    handle = await startServer(0, {
+      persistence: {
+        ...NullPersistenceAdapter,
+        userProgressStore: progressStore,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    resetExternalTokenVerifierForTests();
+    clearTokenCache();
+    await handle.close();
+  });
+
+  it("GET /user/progress creates and returns default cat progress", async () => {
+    const res = await getJson(handle.port, "/user/progress", "alice");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      xp: 0,
+      level: 1,
+      expToNext: 100,
+      defaultCharacterId: "cat",
+    });
+    expect(await progressStore.get("user:alice")).toMatchObject({
+      xp: 0,
+      defaultCharacterId: "cat",
+    });
+  });
+
+  it("POST /user/progress/default-character rejects unknown characters", async () => {
+    const res = await postJson(
+      handle.port,
+      "/user/progress/default-character",
+      { characterId: "shadow_cat" },
+      "alice"
+    );
+
+    expect(res.status).toBe(400);
+    expect((res.body as { code: string }).code).toBe("BAD_CHARACTER_ID");
+  });
+
+  it("HTTP matchmaking confirm persists the selected default character", async () => {
+    handle.matchmaking.join("user:alice", "turn_based", () => {});
+    handle.matchmaking.join("user:bob", "turn_based", () => {});
+
+    const res = await postJson(
+      handle.port,
+      "/matchmaking/confirm",
+      { characterId: "cat" },
+      "alice"
+    );
+
+    expect(res.status).toBe(200);
+    expect(await progressStore.get("user:alice")).toMatchObject({
+      defaultCharacterId: "cat",
+    });
+  });
+
+  it("matchmaking socket confirm persists the selected default character", async () => {
+    const url = `http://localhost:${handle.port}`;
+    const [mm1, mm2] = await Promise.all([
+      connectMmSocket(url, "alice"),
+      connectMmSocket(url, "bob"),
+    ]);
+    try {
+      const ready1 = waitForEvent(mm1, "match_ready");
+      const ready2 = waitForEvent(mm2, "match_ready");
+      await postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "alice");
+      await postJson(handle.port, "/matchmaking/join", { mode: "turn_based" }, "bob");
+      await Promise.all([ready1, ready2]);
+
+      const confirmed = waitForEvent(mm1, "matchmaking_confirmed");
+      mm1.emit("matchmaking_confirm", { characterId: "cat" });
+      await confirmed;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(await progressStore.get("user:alice")).toMatchObject({
+        defaultCharacterId: "cat",
+      });
+    } finally {
+      mm1.disconnect();
+      mm2.disconnect();
+    }
   });
 });
 

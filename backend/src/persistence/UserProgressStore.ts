@@ -25,6 +25,34 @@ export interface UserProgress {
   updatedAt: Date;
 }
 
+export interface UserProgressView {
+  xp: number;
+  level: number;
+  expToNext: number;
+  defaultCharacterId: string;
+}
+
+export function deriveProgressView(row: {
+  xp: number;
+  defaultCharacterId: string;
+}): UserProgressView {
+  const totalXp = Math.max(0, Math.floor(row.xp));
+  let remaining = totalXp;
+  let level = 1;
+  let threshold = 100;
+  while (remaining >= threshold) {
+    remaining -= threshold;
+    level += 1;
+    threshold = 100 * level;
+  }
+  return {
+    xp: totalXp,
+    level,
+    expToNext: threshold,
+    defaultCharacterId: row.defaultCharacterId,
+  };
+}
+
 export interface UserProgressStore {
   /**
    * Return the progress row for `userId`, or null if no row exists yet.

@@ -8,10 +8,12 @@ import type { Socket, Server, Namespace } from "socket.io";
 import { verifyToken, AuthError } from "../AuthMiddleware";
 import type { MatchmakingService } from "../MatchmakingService";
 import type { RoomManager } from "../RoomManager";
+import type { PersistenceAdapter } from "../persistence/PersistenceAdapter";
 
 export interface MatchmakingSocketDeps {
   matchmaking: MatchmakingService;
   roomManager: RoomManager;
+  persistence: PersistenceAdapter;
   /** Shared registry: userId → emit function. Populated here, read by HTTP handler. */
   matchSocketRegistry: Map<string, { emit: (event: string, data: unknown) => void }>;
 }
@@ -65,6 +67,15 @@ export function registerMatchmakingSocketHandlers(
         socket.emit("matchmaking_error", { reason: result.error });
         return;
       }
+
+      void deps.persistence.userProgressStore
+        .setDefaultCharacter(userId, characterId)
+        .catch((err: unknown) => {
+          console.error(
+            "[user_progress] set default failed:",
+            (err as Error).message
+          );
+        });
 
       socket.emit("matchmaking_confirmed", {
         roomToken: result.roomToken,

@@ -16,6 +16,7 @@ import type { MatchEngineService, PlayerState } from "./MatchEngineService";
 import { computeOutcome, recordMatchEnd, roomCleanup } from "../matchEnd";
 import { logErrorEvent, logEvent } from "../logger";
 import { BOT_ID } from "../constants";
+import { deriveProgressView } from "../persistence/UserProgressStore";
 
 function flattenGrid(grid: number[][]): number[] {
   return grid.flatMap((row) => row);
@@ -310,6 +311,14 @@ export class SocketBridge {
       });
     });
 
+    this.service.on("level_up", (payload) => {
+      this.io.to(payload.roomId).emit("level_up", {
+        playerId: payload.playerId,
+        newLevel: payload.newLevel,
+        playerStates: payload.playerStates,
+      });
+    });
+
     // Kept for backward compatibility with older clients. New clients should
     // prefer move_resolved.nextPlayerId. Bot scheduling now lives in the
     // move_resolved handler.
@@ -389,6 +398,8 @@ export class SocketBridge {
         originalSeed
       );
 
+      void this._awardMatchXp(room, scores);
+
       roomCleanup(this.ctx, roomId);
       // Remove the judge state (the service already deleted it internally,
       // but cleanup() is idempotent).
@@ -418,6 +429,38 @@ export class SocketBridge {
         socket.emit("skill_rejected", { reason: payload.reason });
       }
     });
+  }
+
+  private async _awardMatchXp(
+    room: { players: string[]; userIds: [string, string] },
+    scores: { [playerId: string]: number }
+  ): Promise<void> {
+    for (let slot = 0; slot < room.userIds.length; slot++) {
+      const userId = room.userIds[slot];
+      const playerId = room.players[slot];
+      if (!userId || !playerId || playerId === BOT_ID) continue;
+      const playerScore = Math.max(0, scores[playerId] ?? 0);
+      const xpDelta = Math.max(0, Math.floor(playerScore * 0.1));
+      try {
+        const row = await this.ctx.persistence.userProgressStore.addXp(
+          userId,
+          xpDelta
+        );
+        const progress = deriveProgressView(row);
+        this.io.to(playerId).emit("xp_awarded", {
+          playerId,
+          xpDelta,
+          newXp: progress.xp,
+          newLevel: progress.level,
+          expToNext: progress.expToNext,
+        });
+      } catch (err) {
+        console.error(
+          `[user_progress] XP award failed for ${playerId}:`,
+          (err as Error).message
+        );
+      }
+    }
   }
 
   /**

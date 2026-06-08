@@ -557,6 +557,53 @@ describe("MatchEngineService", () => {
     expect(e.playerStates[P2]!.health).toBeLessThan(DEFAULTS.HEALTH);
   });
 
+  it("emits level_up once when tile EXP crosses the next threshold", () => {
+    service.startMatch(ROOM_ID, [P1, P2], SEED, "turn_based");
+
+    const state = (
+      service as unknown as {
+        rooms: Map<
+          string,
+          {
+            boardGrid: number[][];
+            playerStates: Record<string, PlayerState>;
+          }
+        >;
+      }
+    ).rooms.get(ROOM_ID)!;
+
+    state.boardGrid = [
+      [2, 2, 1, 3, 4, 0, 1, 3],
+      [0, 1, 2, 4, 0, 1, 3, 4],
+      [1, 3, 4, 0, 1, 2, 4, 0],
+      [3, 4, 0, 1, 2, 3, 0, 1],
+      [4, 0, 1, 2, 3, 4, 1, 2],
+      [0, 1, 3, 4, 0, 1, 2, 3],
+      [1, 3, 4, 0, 1, 2, 3, 4],
+      [3, 4, 0, 1, 2, 3, 4, 0],
+    ];
+    state.playerStates[P1] = {
+      ...state.playerStates[P1]!,
+      health: 40,
+      exp: 95,
+    };
+
+    const levelUps: unknown[] = [];
+    service.on("level_up", (p) => levelUps.push(p));
+
+    service.submitMove(ROOM_ID, P1, 0, 2, 1, 2);
+
+    expect(levelUps).toHaveLength(1);
+    const event = levelUps[0] as {
+      playerId: string;
+      newLevel: number;
+      playerStates: Record<string, PlayerState>;
+    };
+    expect(event.playerId).toBe(P1);
+    expect(event.newLevel).toBe(2);
+    expect(event.playerStates[P1]!.health).toBe(event.playerStates[P1]!.maxHealth);
+  });
+
   // ── stamina tick ───────────────────────────────────────────────────────────
 
   it("stamina decrements by 1000 ms per second", () => {
