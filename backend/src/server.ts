@@ -225,19 +225,22 @@ async function bootstrap(): Promise<void> {
 
   if (process.env.DATABASE_URL) {
     try {
-      const [{ getPool }, { PgUserStore }, { PgMatchHistoryStore }, { PgLocalAccountStore }, { PgUserProgressStore }] =
+      const [{ getPool }, { PgUserStore }, { PgMatchHistoryStore }, { PgLocalAccountStore }, { PgUserProgressStore }, { PgUserRewardsStore }] =
         await Promise.all([
           import("./db"),
           import("./persistence/UserStore"),
           import("./persistence/MatchHistoryStore"),
           import("./persistence/LocalAccountStore"),
           import("./persistence/UserProgressStore"),
+          import("./persistence/UserRewardsStore"),
         ]);
       const pool = getPool();
+      const userProgressStore = new PgUserProgressStore(pool);
       persistence = {
         userStore: new PgUserStore(),
         matchHistoryStore: new PgMatchHistoryStore(),
-        userProgressStore: new PgUserProgressStore(pool),
+        userProgressStore,
+        userRewardsStore: new PgUserRewardsStore(pool),
       };
       localAccounts = new PgLocalAccountStore(pool);
       console.log("[bootstrap] Postgres-backed persistence + local accounts enabled");

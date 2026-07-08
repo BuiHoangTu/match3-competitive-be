@@ -9,12 +9,29 @@
 import type { UserStore } from "./UserStore";
 import type { MatchHistoryStore } from "./MatchHistoryStore";
 import type { UserProgressStore } from "./UserProgressStore";
+import {
+  InMemoryUserRewardsStore,
+  type UserRewardsStore,
+} from "./UserRewardsStore";
 
 export interface PersistenceAdapter {
   userStore: UserStore;
   matchHistoryStore: MatchHistoryStore;
   userProgressStore: UserProgressStore;
+  userRewardsStore: UserRewardsStore;
 }
+
+const _nullProgressStore: UserProgressStore = {
+  async get() {
+    return null;
+  },
+  async addXp(_userId, _delta) {
+    return { userId: _userId, xp: 0, defaultCharacterId: "cat", updatedAt: new Date() };
+  },
+  async setDefaultCharacter(_userId, characterId) {
+    return { userId: _userId, xp: 0, defaultCharacterId: characterId, updatedAt: new Date() };
+  },
+};
 
 /**
  * No-op adapter used when the server is constructed without a DB.
@@ -43,15 +60,6 @@ export const NullPersistenceAdapter: PersistenceAdapter = {
       /* no-op */
     },
   },
-  userProgressStore: {
-    async get() {
-      return null;
-    },
-    async addXp(_userId, _delta) {
-      return { userId: _userId, xp: 0, defaultCharacterId: "cat", updatedAt: new Date() };
-    },
-    async setDefaultCharacter(_userId, characterId) {
-      return { userId: _userId, xp: 0, defaultCharacterId: characterId, updatedAt: new Date() };
-    },
-  },
+  userProgressStore: _nullProgressStore,
+  userRewardsStore: new InMemoryUserRewardsStore(_nullProgressStore),
 };

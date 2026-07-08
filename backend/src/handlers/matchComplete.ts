@@ -16,6 +16,9 @@ import type { Socket } from "socket.io";
 import type { ServerContext } from "../context";
 import { logEvent } from "../logger";
 import { computeOutcome, recordMatchEnd, roomCleanup } from "../matchEnd";
+import { BOT_ID, BOT_USER_ID } from "../constants";
+import { rewardForMatchSlot } from "../rewards";
+import type { MatchOutcome } from "../persistence/MatchHistoryStore";
 
 interface MatchCompletePayload {
   loserId?: string;
@@ -57,6 +60,7 @@ export function registerMatchCompleteHandler(
       "",
       room.originalSeed ?? room.seed,
     );
+    void awardMatchRewards(ctx, room.id, room, outcome);
 
     roomCleanup(ctx, room.id);
     ctx.roomManager.closeRoom(room.id);
@@ -69,4 +73,42 @@ export function registerMatchCompleteHandler(
       loserReason: data?.loserReason,
     });
   });
+}
+
+async function awardMatchRewards(
+  ctx: ServerContext,
+  roomId: string,
+  room: { players: string[]; userIds: [string, string] },
+  outcome: MatchOutcome
+): Promise<void> {
+  for (let slot = 0; slot < room.userIds.length; slot++) {
+    const userId = room.userIds[slot];
+    const playerId = room.players[slot];
+    if (!userId || userId === BOT_USER_ID || !playerId || playerId === BOT_ID) {
+      continue;
+    }
+    const reward = rewardForMatchSlot(outcome, slot as 0 | 1);
+    try {
+      const result = await ctx.persistence.userRewardsStore.awardReward({
+        userId,
+        idempotencyKey: `match:${roomId}:reward:${userId}`,
+        source: "match_complete",
+        ...reward,
+      });
+      ctx.io.to(playerId).emit("xp_awarded", {
+        playerId,
+        xpDelta: result.xpDelta,
+        coinsDelta: result.coinsDelta,
+        newXp: result.xp,
+        newLevel: result.level,
+        expToNext: result.expToNext,
+        coins: result.coins,
+      });
+    } catch (err) {
+      console.error(
+        `[user_rewards] match reward failed for ${playerId}:`,
+        (err as Error).message
+      );
+    }
+  }
 }

@@ -18,6 +18,7 @@ import { verify as verifyRoomToken } from "../RoomTokenSigner";
 import { BOT_WAIT_MS } from "../constants";
 import { NullPersistenceAdapter } from "../persistence/PersistenceAdapter";
 import { InMemoryUserProgressStore } from "../persistence/UserProgressStore";
+import { InMemoryUserRewardsStore } from "../persistence/UserRewardsStore";
 
 interface JoinResponse {
   roomToken: string;
@@ -348,6 +349,7 @@ describe("POST /matchmaking/join — T-v0.6-D09", () => {
 describe("user progress APIs — v0.8", () => {
   let handle: ServerHandle;
   let progressStore: InMemoryUserProgressStore;
+  let rewardsStore: InMemoryUserRewardsStore;
 
   beforeEach(async () => {
     clearTokenCache();
@@ -356,10 +358,12 @@ describe("user progress APIs — v0.8", () => {
       return { userId: `user:${token}`, exp: Math.floor(Date.now() / 1000) + 3600 };
     });
     progressStore = new InMemoryUserProgressStore();
+    rewardsStore = new InMemoryUserRewardsStore(progressStore);
     handle = await startServer(0, {
       persistence: {
         ...NullPersistenceAdapter,
         userProgressStore: progressStore,
+        userRewardsStore: rewardsStore,
       },
     });
   });
@@ -383,6 +387,51 @@ describe("user progress APIs — v0.8", () => {
     expect(await progressStore.get("user:alice")).toMatchObject({
       xp: 0,
       defaultCharacterId: "cat",
+    });
+  });
+
+  it("GET /user/state creates and returns progress plus coins", async () => {
+    const res = await getJson(handle.port, "/user/state", "alice");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      xp: 0,
+      level: 1,
+      expToNext: 100,
+      defaultCharacterId: "cat",
+      coins: 0,
+    });
+  });
+
+  it("reward ledger applies a match reward only once", async () => {
+    const first = await rewardsStore.awardReward({
+      userId: "user:alice",
+      idempotencyKey: "match:room-1:reward:user:alice",
+      source: "match_complete",
+      xpDelta: 20,
+      coinsDelta: 10,
+    });
+    const second = await rewardsStore.awardReward({
+      userId: "user:alice",
+      idempotencyKey: "match:room-1:reward:user:alice",
+      source: "match_complete",
+      xpDelta: 20,
+      coinsDelta: 10,
+    });
+
+    expect(first).toMatchObject({
+      xpDelta: 20,
+      coinsDelta: 10,
+      xp: 20,
+      coins: 10,
+      duplicate: false,
+    });
+    expect(second).toMatchObject({
+      xpDelta: 0,
+      coinsDelta: 0,
+      xp: 20,
+      coins: 10,
+      duplicate: true,
     });
   });
 

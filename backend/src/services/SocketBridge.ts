@@ -15,8 +15,9 @@ import type { ServerContext } from "../context";
 import type { MatchEngineService, PlayerState } from "./MatchEngineService";
 import { computeOutcome, recordMatchEnd, roomCleanup } from "../matchEnd";
 import { logErrorEvent, logEvent } from "../logger";
-import { BOT_ID } from "../constants";
-import { deriveProgressView } from "../persistence/UserProgressStore";
+import { BOT_ID, BOT_USER_ID } from "../constants";
+import { rewardForMatchSlot } from "../rewards";
+import type { MatchOutcome } from "../persistence/MatchHistoryStore";
 
 function flattenGrid(grid: number[][]): number[] {
   return grid.flatMap((row) => row);
@@ -398,7 +399,7 @@ export class SocketBridge {
         originalSeed
       );
 
-      void this._awardMatchXp(room, scores);
+      void this._awardMatchRewards(roomId, room, outcome);
 
       roomCleanup(this.ctx, roomId);
       // Remove the judge state (the service already deleted it internally,
@@ -431,32 +432,37 @@ export class SocketBridge {
     });
   }
 
-  private async _awardMatchXp(
+  private async _awardMatchRewards(
+    roomId: string,
     room: { players: string[]; userIds: [string, string] },
-    scores: { [playerId: string]: number }
+    outcome: MatchOutcome
   ): Promise<void> {
     for (let slot = 0; slot < room.userIds.length; slot++) {
       const userId = room.userIds[slot];
       const playerId = room.players[slot];
-      if (!userId || !playerId || playerId === BOT_ID) continue;
-      const playerScore = Math.max(0, scores[playerId] ?? 0);
-      const xpDelta = Math.max(0, Math.floor(playerScore * 0.1));
+      if (!userId || userId === BOT_USER_ID || !playerId || playerId === BOT_ID) {
+        continue;
+      }
+      const reward = rewardForMatchSlot(outcome, slot as 0 | 1);
       try {
-        const row = await this.ctx.persistence.userProgressStore.addXp(
+        const result = await this.ctx.persistence.userRewardsStore.awardReward({
           userId,
-          xpDelta
-        );
-        const progress = deriveProgressView(row);
+          idempotencyKey: `match:${roomId}:reward:${userId}`,
+          source: "match_complete",
+          ...reward,
+        });
         this.io.to(playerId).emit("xp_awarded", {
           playerId,
-          xpDelta,
-          newXp: progress.xp,
-          newLevel: progress.level,
-          expToNext: progress.expToNext,
+          xpDelta: result.xpDelta,
+          coinsDelta: result.coinsDelta,
+          newXp: result.xp,
+          newLevel: result.level,
+          expToNext: result.expToNext,
+          coins: result.coins,
         });
       } catch (err) {
         console.error(
-          `[user_progress] XP award failed for ${playerId}:`,
+          `[user_rewards] match reward failed for ${playerId}:`,
           (err as Error).message
         );
       }

@@ -23,6 +23,20 @@ import {
 import {
   InMemoryUserProgressStore,
 } from "../persistence/UserProgressStore";
+import { InMemoryUserRewardsStore } from "../persistence/UserRewardsStore";
+
+function testPersistence(
+  userStore: InMemoryUserStore,
+  matchHistoryStore: InMemoryMatchHistoryStore
+) {
+  const userProgressStore = new InMemoryUserProgressStore();
+  return {
+    userStore,
+    matchHistoryStore,
+    userProgressStore,
+    userRewardsStore: new InMemoryUserRewardsStore(userProgressStore),
+  };
+}
 
 async function httpJson(
   port: number,
@@ -59,7 +73,7 @@ describe("GET /user/history (T-v0.6-E08)", () => {
     userStore = new InMemoryUserStore();
     matchHistoryStore = new InMemoryMatchHistoryStore();
     handle = await startServer(0, {
-      persistence: { userStore, matchHistoryStore, userProgressStore: new InMemoryUserProgressStore() },
+      persistence: testPersistence(userStore, matchHistoryStore),
     });
   });
 
@@ -157,7 +171,7 @@ describe("POST /account/delete (T-v0.6-F01)", () => {
     userStore = new InMemoryUserStore();
     matchHistoryStore = new InMemoryMatchHistoryStore();
     handle = await startServer(0, {
-      persistence: { userStore, matchHistoryStore, userProgressStore: new InMemoryUserProgressStore() },
+      persistence: testPersistence(userStore, matchHistoryStore),
     });
   });
 
@@ -243,7 +257,7 @@ describe("POST /matchmaking/join upserts user (T-v0.6-E06)", () => {
     userStore = new InMemoryUserStore();
     matchHistoryStore = new InMemoryMatchHistoryStore();
     handle = await startServer(0, {
-      persistence: { userStore, matchHistoryStore, userProgressStore: new InMemoryUserProgressStore() },
+      persistence: testPersistence(userStore, matchHistoryStore),
     });
   });
 

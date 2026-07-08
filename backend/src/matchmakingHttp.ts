@@ -170,6 +170,10 @@ export function createMatchmakingHttpHandler(deps: MatchmakingHttpDeps) {
       await handleSetDefaultCharacter(deps, req, res);
       return;
     }
+    if (url === "/user/state") {
+      await handleGetUserState(deps, req, res);
+      return;
+    }
 
     // ── POST /account/delete ───────────────────────────────────────────────────
     if (url === "/account/delete") {
@@ -419,6 +423,28 @@ async function handleSetDefaultCharacter(
   } catch (err) {
     console.error("[user_progress] set default failed:", (err as Error).message);
     sendJson(res, 503, { code: "DB_ERROR", message: "Failed to update progress" });
+  }
+}
+
+async function handleGetUserState(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== "GET") {
+    sendJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+
+  const userId = await verifiedUserId(req, res);
+  if (!userId) return;
+
+  try {
+    const state = await deps.persistence.userRewardsStore.getUserState(userId);
+    sendJson(res, 200, state);
+  } catch (err) {
+    console.error("[user_rewards] get user state failed:", (err as Error).message);
+    sendJson(res, 503, { code: "DB_ERROR", message: "Failed to fetch user state" });
   }
 }
 
