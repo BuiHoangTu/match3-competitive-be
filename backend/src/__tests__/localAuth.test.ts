@@ -7,6 +7,7 @@ import { createServer } from "http";
 import type { AddressInfo } from "net";
 import {
   DuplicateUsernameError,
+  DuplicateEmailError,
   InMemoryLocalAccountStore,
   hashPassword,
   verifyPassword,
@@ -56,6 +57,22 @@ describe("InMemoryLocalAccountStore", () => {
     await expect(
       store.register({ username: "alice", password: "another" })
     ).rejects.toBeInstanceOf(DuplicateUsernameError);
+  });
+
+  it("rejects duplicate optional emails case-insensitively", async () => {
+    const store = new InMemoryLocalAccountStore();
+    await store.register({
+      username: "alice",
+      email: "Alice@example.com",
+      password: "secret123",
+    });
+    await expect(
+      store.register({
+        username: "bob",
+        email: "alice@EXAMPLE.com",
+        password: "secret123",
+      })
+    ).rejects.toBeInstanceOf(DuplicateEmailError);
   });
 
   it("login returns userId on correct password, null on wrong password", async () => {
@@ -303,6 +320,24 @@ describe("POST /auth/register", () => {
       });
       expect(r.status).toBe(409);
       expect(r.body.code).toBe("USERNAME_TAKEN");
+    }, store);
+  });
+
+  it("409 on duplicate optional email", async () => {
+    const store = new InMemoryLocalAccountStore();
+    await withTestServer(async (port) => {
+      await postJson(port, "/auth/register", {
+        username: "alice",
+        email: "alice@example.com",
+        password: "secret123",
+      });
+      const r = await postJson(port, "/auth/register", {
+        username: "bob",
+        email: "Alice@example.com",
+        password: "secret123",
+      });
+      expect(r.status).toBe(409);
+      expect(r.body.code).toBe("EMAIL_TAKEN");
     }, store);
   });
 });

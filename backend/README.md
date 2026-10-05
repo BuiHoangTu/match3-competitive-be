@@ -70,7 +70,7 @@ Rooms with no valid moves for `IDLE_MATCH_TIMEOUT_MS` (30 min) are swept by `Idl
 
 ## Persistence layer
 
-Database code lives in `apps/backend/src/persistence/`:
+Database code lives in `backend/src/persistence/`:
 
 - `UserStore.ts` — upsert and delete user profiles (AR-5, AR-6).
 - `MatchHistoryStore.ts` — insert and query match history; includes a `BufferedMatchHistoryStore` wrapper for DB-outage resilience (T-v0.6-E09).
@@ -80,9 +80,74 @@ Database code lives in `apps/backend/src/persistence/`:
 Run migrations with:
 
 ```bash
-npm run migrate:up   # applies 001_users.sql and 002_match_history.sql
+npm run migrate:up   # applies all pending migrations, including Google OIDC
 npm run migrate:down # rolls back one migration
 ```
+
+## Google login and account linking
+
+Google authentication is enabled only when `DATABASE_URL` and all of the
+following are configured:
+
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `GOOGLE_REDIRECT_URI` — register the exact backend callback URL
+  (`https://<backend>/auth/google/callback`) in Google Cloud Console.
+- `GOOGLE_OAUTH_SUCCESS_URL` — exact frontend callback URL ending in
+  `/auth/google/callback`, with no query string or fragment.
+
+The backend uses the OpenID Connect authorization-code flow with only the
+`openid email profile` scopes, PKCE, state, and nonce. It verifies Google's
+signature, issuer, audience, expiry, nonce, and verified email. Google access
+tokens are not used or persisted. Missing configuration disables these
+endpoints with `503 { "code": "GOOGLE_AUTH_UNAVAILABLE" }`.
+
+### API contract
+
+- `GET /auth/google/start?intent=login` begins a full-page login redirect to
+  Google. The backend sets a short-lived HttpOnly, SameSite=Lax state cookie
+  and checks it at the top-level callback.
+- `POST /auth/google/start` with `Authorization: Bearer <sessionToken>` and
+  `{ "intent": "link" }` starts explicit account linking. It returns
+  `{ "authorizationUrl": "...", "state": "..." }`; the frontend stores the
+  state in tab-scoped storage before navigating to the URL.
+- `GET /auth/google/callback` is the configured backend OIDC redirect URI.
+  Success redirects only to `GOOGLE_OAUTH_SUCCESS_URL` with a short-lived,
+  single-use opaque `code` and the correlated `state`. Cancellation and
+  provider/validation errors use the allowlisted `error=google_auth_failed`;
+  an existing local account requires `error=google_link_required`; explicit
+  linking conflicts use `error=google_link_conflict`. These redirects include
+  state only after server-side state validation/consumption. Invalid state
+  returns a generic HTML error page without echoing request-controlled URLs.
+- `POST /auth/google/exchange` with `{ "code": "..." }` consumes the code once.
+  Login returns `{ "sessionToken", "userId", "expiresAt" }`. Link redemption
+  also requires the exact same bearer session token used to start linking and
+  returns `{ "linked": true, "userId" }`.
+
+Exchange errors are JSON: `400 INVALID_OR_EXPIRED_CODE`; `401
+AUTH_MISSING_TOKEN` or `AUTH_INVALID_TOKEN` for link redemption; `403
+LINK_SESSION_MISMATCH` when the caller is not the initiating session; `409
+GOOGLE_LINK_CONFLICT` if account/identity constraints changed between callback
+and redemption; and `503 GOOGLE_AUTH_UNAVAILABLE`. Common account-link outcomes
+are callback query values, not exchange JSON responses.
+
+For explicit linking, the backend callback only validates the signed-in
+account/email match and stores a short-lived pending exchange code. It does not
+link or mutate the account. The Flutter callback validates the echoed state in
+tab storage before calling exchange; only the authenticated exchange atomically
+rechecks the same session and constraints, links the identity, and consumes the
+code. This prevents an attacker-initiated link flow completed in another
+browser tab from changing an account before frontend state validation.
+Callback redirects, callback error pages, and OAuth start/exchange responses set
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+
+Postgres migration `007_google_oidc.sql` stores stable Google `sub` to `user_id`
+relationships and hashed, expiring OAuth state and exchange codes. User emails
+are case-insensitively unique; optional local-account emails remain unverified.
+Ambiguous duplicate legacy local emails are left in the local-account records
+for conflict detection rather than assigned to a user row. Login never links by
+email: a matching local email produces `google_link_required`, requiring local
+sign-in followed by explicit linking.
 
 ## GDPR account deletion — retention policy (T-v0.6-F07)
 

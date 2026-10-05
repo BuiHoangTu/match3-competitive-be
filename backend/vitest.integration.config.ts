@@ -55,6 +55,8 @@ export default defineConfig({
       "src/__tests__/auth.test.ts",
       "src/__tests__/userProgressStore.test.ts",
       "src/__tests__/authoritative-move.test.ts",
+      "src/__tests__/googleAuthHttp.test.ts",
+      "src/__tests__/googleAuthPersistence.test.ts",
     ],
     testTimeout: 90_000,
   },
