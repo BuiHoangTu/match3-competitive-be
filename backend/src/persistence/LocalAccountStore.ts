@@ -48,6 +48,13 @@ export class DuplicateUsernameError extends Error {
   }
 }
 
+export class DuplicateEmailError extends Error {
+  constructor() {
+    super("Email already in use");
+    this.name = "DuplicateEmailError";
+  }
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Password hashing helpers
 // ──────────────────────────────────────────────────────────────────────────────
@@ -95,8 +102,22 @@ export class PgLocalAccountStore implements LocalAccountStore {
   async register(params: RegisterParams): Promise<AccountRow> {
     const userId = params.userId ?? `local:${randomBytes(8).toString("hex")}`;
     const { passwordHash, salt } = hashPassword(params.password);
+    const email = params.email?.trim().toLowerCase() || null;
+    const client = await this.pool.connect();
     try {
-      const res = await this.pool.query<{
+      await client.query("BEGIN");
+      if (email) {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+          `account-email:${email}`,
+        ]);
+      }
+      await client.query(
+        `INSERT INTO users (user_id, display_name, provider, email, email_verified)
+         VALUES ($1, $2, 'local', $3, FALSE)
+         ON CONFLICT (user_id) DO NOTHING`,
+        [userId, params.username, email]
+      );
+      const res = await client.query<{
         user_id: string;
         username: string;
         email: string | null;
@@ -105,8 +126,9 @@ export class PgLocalAccountStore implements LocalAccountStore {
         `INSERT INTO local_accounts (user_id, username, email, password_hash, salt)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING user_id, username, email, created_at`,
-        [userId, params.username, params.email ?? null, passwordHash, salt]
+        [userId, params.username, email, passwordHash, salt]
       );
+      await client.query("COMMIT");
       const row = res.rows[0];
       return {
         userId: row.user_id,
@@ -115,6 +137,20 @@ export class PgLocalAccountStore implements LocalAccountStore {
         createdAt: row.created_at,
       };
     } catch (err) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new Error(
+          `Local account registration and rollback both failed: ${errorMessage(err)}; ${errorMessage(rollbackError)}`
+        );
+      }
+      if (
+        err instanceof Error &&
+        /unique|duplicate/i.test(err.message) &&
+        /email/i.test(err.message)
+      ) {
+        throw new DuplicateEmailError();
+      }
       if (
         err instanceof Error &&
         /unique|duplicate/i.test(err.message) &&
@@ -123,6 +159,8 @@ export class PgLocalAccountStore implements LocalAccountStore {
         throw new DuplicateUsernameError(params.username);
       }
       throw err;
+    } finally {
+      client.release();
     }
   }
 
@@ -164,6 +202,10 @@ export class PgLocalAccountStore implements LocalAccountStore {
   }
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // In-memory implementation (tests)
 // ──────────────────────────────────────────────────────────────────────────────
@@ -176,23 +218,29 @@ interface MemoryRow extends AccountRow {
 export class InMemoryLocalAccountStore implements LocalAccountStore {
   private byUserId = new Map<string, MemoryRow>();
   private byUsername = new Map<string, string>();
+  private byEmail = new Map<string, string>();
 
   async register(params: RegisterParams): Promise<AccountRow> {
     if (this.byUsername.has(params.username)) {
       throw new DuplicateUsernameError(params.username);
+    }
+    const email = params.email?.trim().toLowerCase() || null;
+    if (email && this.byEmail.has(email)) {
+      throw new DuplicateEmailError();
     }
     const userId = params.userId ?? `local:${randomBytes(8).toString("hex")}`;
     const { passwordHash, salt } = hashPassword(params.password);
     const row: MemoryRow = {
       userId,
       username: params.username,
-      email: params.email ?? null,
+      email,
       createdAt: new Date(),
       passwordHash,
       salt,
     };
     this.byUserId.set(userId, row);
     this.byUsername.set(params.username, userId);
+    if (email) this.byEmail.set(email, userId);
     const { passwordHash: _, salt: __, ...pub } = row;
     return pub;
   }
@@ -217,5 +265,6 @@ export class InMemoryLocalAccountStore implements LocalAccountStore {
   clear(): void {
     this.byUserId.clear();
     this.byUsername.clear();
+    this.byEmail.clear();
   }
 }

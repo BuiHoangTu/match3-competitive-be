@@ -11,6 +11,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "http";
+import { createHash } from "crypto";
 import { verifyToken, AuthError } from "./AuthMiddleware";
 import type { RoomManager } from "./RoomManager";
 import type { MatchmakingService, MatchmakingMode } from "./MatchmakingService";
@@ -21,9 +22,15 @@ import * as metrics from "./metrics";
 import {
   type LocalAccountStore,
   DuplicateUsernameError,
+  DuplicateEmailError,
 } from "./persistence/LocalAccountStore";
 import { signSession } from "./LocalSessionSigner";
 import { RateLimiter } from "./RateLimiter";
+import {
+  GoogleOAuthService,
+  hashSessionToken,
+} from "./GoogleOAuth";
+import type { GoogleAuthIntent } from "./persistence/GoogleAuthStore";
 
 const MAX_BODY_BYTES = 4 * 1024;
 
@@ -48,6 +55,8 @@ export interface MatchmakingHttpDeps {
    * are wired. When omitted, those endpoints return 503 (auth unavailable).
    */
   localAccounts?: LocalAccountStore;
+  /** Optional, fail-closed Google OIDC login/link service. */
+  googleAuth?: GoogleOAuthService;
   /**
    * Registry of userId → Socket for matchmaking notifications.
    * Populated by the matchmaking socket handler.
@@ -113,11 +122,28 @@ function isValidMode(v: unknown): v is MatchmakingMode {
 export function createMatchmakingHttpHandler(deps: MatchmakingHttpDeps) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = req.url ?? "";
+    const requestUrl = new URL(url, "http://localhost");
+    const pathname = requestUrl.pathname;
 
     // ── CORS preflight ─────────────────────────────────────────────────────────
     // Browsers send OPTIONS before any non-simple cross-origin request.
     if (req.method === "OPTIONS") {
       sendNoContent(res);
+      return;
+    }
+
+    if (pathname === "/auth/google/start") {
+      await handleGoogleStart(deps, req, res, requestUrl);
+      return;
+    }
+
+    if (pathname === "/auth/google/callback") {
+      await handleGoogleCallback(deps, req, res, requestUrl);
+      return;
+    }
+
+    if (pathname === "/auth/google/exchange") {
+      await handleGoogleExchange(deps, req, res);
       return;
     }
 
@@ -541,6 +567,342 @@ function checkAuthRateLimit(req: IncomingMessage, res: ServerResponse): boolean 
   return true;
 }
 
+const GOOGLE_STATE_COOKIE = "google_oauth_state";
+const GOOGLE_CALLBACK_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+};
+
+function sendGoogleJson(res: ServerResponse, status: number, body: object): void {
+  const json = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(json),
+    ...CORS_HEADERS,
+    ...GOOGLE_CALLBACK_HEADERS,
+  });
+  res.end(json);
+}
+
+function googleStateCookie(state: string, secure: boolean, clear = false): string {
+  return [
+    `${GOOGLE_STATE_COOKIE}=${clear ? "" : state}`,
+    "Path=/auth/google/callback",
+    "HttpOnly",
+    "SameSite=Lax",
+    secure ? "Secure" : "",
+    clear ? "Max-Age=0" : "Max-Age=600",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue;
+    return part.slice(separator + 1).trim();
+  }
+  return undefined;
+}
+
+function googleCallbackHeaders(
+  service: GoogleOAuthService,
+  clearCookie = true
+): Record<string, string> {
+  return {
+    ...GOOGLE_CALLBACK_HEADERS,
+    ...(clearCookie
+      ? {
+          "Set-Cookie": googleStateCookie(
+            "",
+            new URL(service.config.redirectUri).protocol === "https:",
+            true
+          ),
+        }
+      : {}),
+  };
+}
+
+function sendGoogleCallbackError(
+  res: ServerResponse,
+  status: number,
+  service?: GoogleOAuthService
+): void {
+  const body =
+    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">" +
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+    "<title>Google sign-in</title><h1>Google sign-in could not be completed</h1>" +
+    "<p>Please return to the game and try again.</p></html>";
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    ...(service ? googleCallbackHeaders(service) : GOOGLE_CALLBACK_HEADERS),
+  });
+  res.end(body);
+}
+
+function redirectGoogleCallback(
+  res: ServerResponse,
+  service: GoogleOAuthService,
+  params: { state: string; code?: string; error?: string }
+): void {
+  const destination = new URL(service.config.successUrl);
+  if (params.code) destination.searchParams.set("code", params.code);
+  if (params.error) destination.searchParams.set("error", params.error);
+  destination.searchParams.set("state", params.state);
+  res.writeHead(302, {
+    Location: destination.toString(),
+    ...googleCallbackHeaders(service),
+    "Content-Length": "0",
+  });
+  res.end();
+}
+
+async function handleGoogleStart(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL
+): Promise<void> {
+  const service = deps.googleAuth;
+  if (!service) {
+    sendGoogleJson(res, 503, { code: "GOOGLE_AUTH_UNAVAILABLE" });
+    return;
+  }
+  if (!checkAuthRateLimit(req, res)) return;
+
+  let intent: GoogleAuthIntent;
+  let userId: string | undefined;
+  let sessionToken: string | undefined;
+  if (req.method === "GET" && url.searchParams.get("intent") === "login") {
+    intent = "login";
+  } else if (req.method === "POST") {
+    let body: unknown;
+    try {
+      const raw = await readBody(req);
+      body = raw ? JSON.parse(raw) : {};
+    } catch {
+      sendGoogleJson(res, 400, { code: "BAD_BODY" });
+      return;
+    }
+    if (
+      !body ||
+      typeof body !== "object" ||
+      (body as { intent?: unknown }).intent !== "link"
+    ) {
+      sendGoogleJson(res, 400, { code: "BAD_INTENT" });
+      return;
+    }
+    intent = "link";
+    sessionToken = extractBearerToken(req) ?? undefined;
+    try {
+      userId = (await verifyToken(sessionToken)).userId;
+    } catch (err) {
+      if (err instanceof AuthError) {
+        sendGoogleJson(res, 401, { code: err.code, message: err.message });
+      } else {
+        sendGoogleJson(res, 401, { code: AUTH_INVALID_TOKEN, message: "Auth failed" });
+      }
+      return;
+    }
+  } else {
+    sendGoogleJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+
+  try {
+    const started = await service.start({ intent, userId, sessionToken });
+    if (intent === "login") {
+      res.writeHead(302, {
+        Location: started.authorizationUrl,
+        "Set-Cookie": googleStateCookie(
+          started.state,
+          new URL(service.config.redirectUri).protocol === "https:"
+        ),
+        ...GOOGLE_CALLBACK_HEADERS,
+      });
+      res.end();
+      return;
+    }
+    sendGoogleJson(res, 200, {
+      authorizationUrl: started.authorizationUrl,
+      state: started.state,
+    });
+  } catch {
+    console.error("[google_auth] failed to start authorization");
+    sendGoogleJson(res, 503, { code: "GOOGLE_AUTH_UNAVAILABLE" });
+  }
+}
+
+async function handleGoogleCallback(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL
+): Promise<void> {
+  const service = deps.googleAuth;
+  if (!service) {
+    sendGoogleCallbackError(res, 503);
+    return;
+  }
+  if (req.method !== "GET") {
+    sendGoogleCallbackError(res, 405, service);
+    return;
+  }
+  const state = url.searchParams.get("state") ?? "";
+  const loginCookieState = readCookie(req, GOOGLE_STATE_COOKIE);
+
+  let completed;
+  try {
+    completed =
+      url.searchParams.has("error") || !url.searchParams.get("code")
+      ? await service.cancelCallback(state, loginCookieState)
+      : await service.completeCallback(
+          state,
+          url.searchParams.get("code") ?? "",
+          loginCookieState
+        );
+  } catch {
+    console.error("[google_auth] authorization persistence failed");
+    sendGoogleCallbackError(res, 503, service);
+    return;
+  }
+  if (!completed) {
+    sendGoogleCallbackError(res, 400, service);
+    return;
+  }
+  switch (completed.result.status) {
+    case "google_auth_failed":
+    case "google_auth_cancelled":
+      redirectGoogleCallback(res, service, {
+        state: completed.state,
+        error: "google_auth_failed",
+      });
+      return;
+    case "account_link_required":
+      redirectGoogleCallback(res, service, {
+        state: completed.state,
+        error: "google_link_required",
+      });
+      return;
+    case "email_mismatch":
+    case "identity_already_linked":
+      redirectGoogleCallback(res, service, {
+        state: completed.state,
+        error: "google_link_conflict",
+      });
+      return;
+    case "ok":
+      if (!completed.exchangeCode) {
+        sendGoogleCallbackError(res, 503, service);
+        return;
+      }
+      redirectGoogleCallback(res, service, {
+        state: completed.state,
+        code: completed.exchangeCode,
+      });
+      return;
+  }
+}
+
+async function handleGoogleExchange(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== "POST") {
+    sendGoogleJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+  const service = deps.googleAuth;
+  if (!service) {
+    sendGoogleJson(res, 503, { code: "GOOGLE_AUTH_UNAVAILABLE" });
+    return;
+  }
+  let body: unknown;
+  try {
+    const raw = await readBody(req);
+    body = raw ? JSON.parse(raw) : {};
+  } catch {
+    sendGoogleJson(res, 400, { code: "BAD_BODY" });
+    return;
+  }
+  const code =
+    body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string"
+      ? (body as { code: string }).code
+      : "";
+  if (!code || code.length > 256) {
+    sendGoogleJson(res, 400, { code: "INVALID_OR_EXPIRED_CODE" });
+    return;
+  }
+
+  try {
+    const codeHash = createHash("sha256").update(code).digest("hex");
+    const record = await service.findExchangeCode(codeHash);
+    if (!record) {
+      sendGoogleJson(res, 400, { code: "INVALID_OR_EXPIRED_CODE" });
+      return;
+    }
+    let sessionTokenHash: string | null = null;
+    if (record.intent === "link") {
+      const sessionToken = extractBearerToken(req);
+      let callerUserId: string;
+      try {
+        callerUserId = (await verifyToken(sessionToken)).userId;
+      } catch (err) {
+        if (err instanceof AuthError) {
+          sendGoogleJson(res, 401, { code: err.code, message: err.message });
+        } else {
+          sendGoogleJson(res, 401, { code: AUTH_INVALID_TOKEN, message: "Auth failed" });
+        }
+        return;
+      }
+      if (callerUserId !== record.userId || !sessionToken) {
+        sendGoogleJson(res, 403, { code: "LINK_SESSION_MISMATCH" });
+        return;
+      }
+      sessionTokenHash = hashSessionToken(sessionToken);
+    }
+    const consumed = await service.consumeExchangeCode({
+      codeHash,
+      intent: record.intent,
+      userId: record.userId,
+      sessionTokenHash,
+    });
+    if (consumed === "invalid") {
+      sendGoogleJson(res, 400, { code: "INVALID_OR_EXPIRED_CODE" });
+      return;
+    }
+    if (consumed === "session_mismatch") {
+      sendGoogleJson(res, 403, { code: "LINK_SESSION_MISMATCH" });
+      return;
+    }
+    if (consumed === "link_conflict") {
+      sendGoogleJson(res, 409, { code: "GOOGLE_LINK_CONFLICT" });
+      return;
+    }
+    if (record.intent === "link") {
+      sendGoogleJson(res, 200, { linked: true, userId: record.userId });
+      return;
+    }
+    const session = signSession({ userId: record.userId });
+    sendGoogleJson(res, 200, {
+      sessionToken: session.token,
+      userId: record.userId,
+      expiresAt: session.expiresAt,
+    });
+  } catch {
+    console.error("[google_auth] exchange persistence failed");
+    sendGoogleJson(res, 503, { code: "GOOGLE_AUTH_UNAVAILABLE" });
+  }
+}
 const USERNAME_RE = /^[a-zA-Z0-9_-]{3,32}$/;
 const MIN_PASSWORD_LEN = 6;
 const MAX_PASSWORD_LEN = 200;
@@ -613,6 +975,10 @@ async function handleAuthRegister(
   } catch (err) {
     if (err instanceof DuplicateUsernameError) {
       sendJson(res, 409, { code: "USERNAME_TAKEN", message: err.message });
+      return;
+    }
+    if (err instanceof DuplicateEmailError) {
+      sendJson(res, 409, { code: "EMAIL_TAKEN", message: err.message });
       return;
     }
     console.error("[auth/register] failed:", (err as Error).message);

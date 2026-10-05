@@ -22,6 +22,7 @@ import {
   NullPersistenceAdapter,
 } from "./persistence/PersistenceAdapter";
 import type { ServerContext } from "./context";
+import type { GoogleOAuthService } from "./GoogleOAuth";
 
 export interface ServerHandle {
   io: Server;
@@ -48,6 +49,8 @@ export interface ServerOptions {
    * When omitted, those endpoints respond 503 LOCAL_AUTH_DISABLED.
    */
   localAccounts?: import("./persistence/LocalAccountStore").LocalAccountStore;
+  /** Google OAuth is enabled only when its config and Postgres store exist. */
+  googleAuth?: GoogleOAuthService;
 
   /**
    * Override the matchmaking bot-fallback wait time. Used by integration
@@ -123,6 +126,7 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
     matchmaking,
     persistence,
     localAccounts: opts.localAccounts,
+    googleAuth: opts.googleAuth,
     isSocketConnected: (socketId) => io.sockets.sockets.has(socketId),
     matchSocketRegistry,
   });
@@ -215,16 +219,18 @@ async function bootstrap(): Promise<void> {
 
   let persistence: PersistenceAdapter = NullPersistenceAdapter;
   let localAccounts: import("./persistence/LocalAccountStore").LocalAccountStore | undefined;
+  let googleAuth: GoogleOAuthService | undefined;
 
   if (process.env.DATABASE_URL) {
     try {
-      const [{ getPool }, { PgUserStore }, { PgMatchHistoryStore }, { PgLocalAccountStore }, { PgUserProgressStore }] =
+      const [{ getPool }, { PgUserStore }, { PgMatchHistoryStore }, { PgLocalAccountStore }, { PgUserProgressStore }, { PgGoogleAuthStore }] =
         await Promise.all([
           import("./db"),
           import("./persistence/UserStore"),
           import("./persistence/MatchHistoryStore"),
           import("./persistence/LocalAccountStore"),
           import("./persistence/UserProgressStore"),
+          import("./persistence/GoogleAuthStore"),
         ]);
       const pool = getPool();
       persistence = {
@@ -233,6 +239,16 @@ async function bootstrap(): Promise<void> {
         userProgressStore: new PgUserProgressStore(pool),
       };
       localAccounts = new PgLocalAccountStore(pool);
+      const [{ readGoogleOAuthConfig, createGoogleOidcProvider, GoogleOAuthService }] =
+        await Promise.all([import("./GoogleOAuth")]);
+      const googleConfig = readGoogleOAuthConfig();
+      if (googleConfig) {
+        googleAuth = new GoogleOAuthService(
+          googleConfig,
+          new PgGoogleAuthStore(pool),
+          createGoogleOidcProvider(googleConfig)
+        );
+      }
       console.log("[bootstrap] Postgres-backed persistence + local accounts enabled");
     } catch (err) {
       console.error(
@@ -252,7 +268,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const PORT = Number(process.env.PORT ?? 3001);
-  await startServer(PORT, { persistence, localAccounts });
+  await startServer(PORT, { persistence, localAccounts, googleAuth });
   console.log(`Match-3 backend listening on port ${PORT}`);
 }
 

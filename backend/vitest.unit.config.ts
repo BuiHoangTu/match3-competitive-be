@@ -52,6 +52,7 @@ export default defineConfig({
       "src/__tests__/latency-harness.test.ts",
       "src/__tests__/rejoin-latency.test.ts",
       "src/__tests__/account_deletion.test.ts",
+      "src/__tests__/googleAuthPersistence.test.ts",
       "src/__tests__/persistenceHttp.test.ts",
       "src/__tests__/matchmakingHttp.test.ts",
       "src/__tests__/localAuth.test.ts",
