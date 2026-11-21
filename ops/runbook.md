@@ -21,6 +21,7 @@ Hostnames, regions, instance classes and credential references belong in the inf
 | `DATABASE_URL` | yes | Postgres connection string |
 | `SESSION_SECRET` | yes | HMAC secret for app session tokens |
 | `ROOM_TOKEN_SECRET` | yes | HMAC secret for room tokens (min 32 random bytes) |
+| `GOOGLE_CLIENT_ID` | no | OAuth client ID for `POST /auth/google` (Google id_token exchange). Create one in the Google Cloud Console; leave unset to disable the endpoint (`GOOGLE_AUTH_DISABLED`) |
 | `ROOM_TOKEN_TTL_MS` | no (default 300000) | Room-token TTL |
 | `NODE_ENV` | yes | `production` gates fail-fast behaviour |
 

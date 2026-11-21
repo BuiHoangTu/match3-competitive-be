@@ -50,6 +50,12 @@ export interface ServerOptions {
   localAccounts?: import("./persistence/LocalAccountStore").LocalAccountStore;
 
   /**
+   * Google OAuth id_token → app session exchange (POST /auth/google).
+   * When omitted or null, that endpoint responds 503 GOOGLE_AUTH_DISABLED.
+   */
+  googleTokenExchange?: import("./GoogleTokenExchange").GoogleTokenExchange | null;
+
+  /**
    * Override the matchmaking bot-fallback wait time. Used by integration
    * tests to make pve matchmaking complete quickly (default 5_000 ms is
    * fine in production, too slow for vitest's 5 s timeout).
@@ -130,6 +136,7 @@ export function createMatch3Server(opts: ServerOptions = {}): ServerHandle {
     matchmaking,
     persistence,
     localAccounts: opts.localAccounts,
+    googleTokenExchange: opts.googleTokenExchange,
     isSocketConnected: (socketId) => io.sockets.sockets.has(socketId),
     matchSocketRegistry,
   });
@@ -215,10 +222,18 @@ export function startServer(port: number, opts: ServerOptions = {}): Promise<Ser
  *                  ephemeral / in-memory mode (data lost on restart).
  *   SESSION_TOKEN_SECRET — HMAC secret for local session tokens.
  *   ROOM_TOKEN_SECRET    — HMAC secret for room tokens.
+ *   GOOGLE_CLIENT_ID     — optional; enables POST /auth/google.
  */
 async function bootstrap(): Promise<void> {
   const { initSessionSecret } = await import("./LocalSessionSigner");
   initSessionSecret(process.env.SESSION_TOKEN_SECRET);
+  const { createGoogleTokenExchange } = await import("./GoogleTokenExchange");
+  const googleTokenExchange = createGoogleTokenExchange();
+  if (!googleTokenExchange) {
+    console.log(
+      "[bootstrap] GOOGLE_CLIENT_ID unset — POST /auth/google returns GOOGLE_AUTH_DISABLED"
+    );
+  }
 
   let persistence: PersistenceAdapter = NullPersistenceAdapter;
   let localAccounts: import("./persistence/LocalAccountStore").LocalAccountStore | undefined;
@@ -262,7 +277,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const PORT = Number(process.env.PORT ?? 3001);
-  await startServer(PORT, { persistence, localAccounts });
+  await startServer(PORT, { persistence, localAccounts, googleTokenExchange });
   console.log(`Match-3 backend listening on port ${PORT}`);
 }
 

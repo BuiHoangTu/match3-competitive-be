@@ -24,3 +24,10 @@ export type AuthErrorCode =
   | typeof AUTH_MISSING_TOKEN
   | typeof AUTH_INVALID_TOKEN
   | typeof AUTH_EXPIRED;
+
+// ─── Google OAuth exchange error codes (POST /auth/google) ───────────────────
+// Machine-readable codes for the Google id_token exchange endpoint.
+
+export const BAD_ID_TOKEN = "BAD_ID_TOKEN" as const;
+export const GOOGLE_AUTH_DISABLED = "GOOGLE_AUTH_DISABLED" as const;
+export const GOOGLE_AUTH_FAILED = "GOOGLE_AUTH_FAILED" as const;

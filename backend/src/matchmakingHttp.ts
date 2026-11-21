@@ -14,7 +14,13 @@ import type { IncomingMessage, ServerResponse } from "http";
 import { verifyToken, AuthError } from "./AuthMiddleware";
 import type { RoomManager } from "./RoomManager";
 import type { MatchmakingService, MatchmakingMode } from "./MatchmakingService";
-import { AUTH_MISSING_TOKEN, AUTH_INVALID_TOKEN } from "./constants";
+import {
+  AUTH_MISSING_TOKEN,
+  AUTH_INVALID_TOKEN,
+  BAD_ID_TOKEN,
+  GOOGLE_AUTH_DISABLED,
+  GOOGLE_AUTH_FAILED,
+} from "./constants";
 import type { PersistenceAdapter } from "./persistence/PersistenceAdapter";
 import { deleteAccount } from "./persistence/AccountDeletion";
 import { getCharacter } from "./character/registry";
@@ -26,6 +32,11 @@ import {
 } from "./persistence/LocalAccountStore";
 import { signSession } from "./LocalSessionSigner";
 import { RateLimiter } from "./RateLimiter";
+import {
+  GoogleAuthError,
+  GoogleTokenExchange,
+  type GoogleUserIdentity,
+} from "./GoogleTokenExchange";
 
 const MAX_BODY_BYTES = 4 * 1024;
 
@@ -50,6 +61,12 @@ export interface MatchmakingHttpDeps {
    * are wired. When omitted, those endpoints return 503 (auth unavailable).
    */
   localAccounts?: LocalAccountStore;
+  /**
+   * Optional Google OAuth id_token → app session exchange
+   * (POST /auth/google). When omitted or null, the endpoint returns
+   * 503 GOOGLE_AUTH_DISABLED. See GoogleTokenExchange.ts.
+   */
+  googleTokenExchange?: GoogleTokenExchange | null;
   /**
    * Registry of userId → Socket for matchmaking notifications.
    * Populated by the matchmaking socket handler.
@@ -146,6 +163,13 @@ export function createMatchmakingHttpHandler(deps: MatchmakingHttpDeps) {
     if (url === "/auth/login") {
       if (!checkAuthRateLimit(req, res)) return;
       await handleAuthLogin(deps, req, res);
+      return;
+    }
+
+    // ── POST /auth/google (Google OAuth exchange) ──────────────────────────────
+    if (url === "/auth/google") {
+      if (!checkAuthRateLimit(req, res)) return;
+      await handleAuthGoogle(deps, req, res);
       return;
     }
 
@@ -818,6 +842,99 @@ async function handleAuthLogin(
     userId,
     username,
   });
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// POST /auth/google — Google OAuth id_token exchange
+// ───────────────────────────────────────────────────────────────────────────
+
+/** Body of POST /auth/google. */
+interface GoogleExchangeBody {
+  idToken?: unknown;
+}
+
+/**
+ * POST /auth/google — verify a Google id_token and return an app session.
+ *
+ * Body: `{ idToken: string }`. On success returns
+ * `{ sessionToken, expiresAt, userId, displayName }` — the same app-session
+ * shape /auth/login returns; Google is only the identity provider.
+ *
+ * Users are upserted into the users table on a best-effort basis, like
+ * /matchmaking/join. Distinct codes so clients can tell "exchange not
+ * configured" apart from "token rejected".
+ */
+async function handleAuthGoogle(
+  deps: MatchmakingHttpDeps,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  if (req.method !== "POST") {
+    sendJson(res, 405, { code: "METHOD_NOT_ALLOWED" });
+    return;
+  }
+
+  const exchange = deps.googleTokenExchange ?? null;
+  if (!exchange) {
+    sendJson(res, 503, {
+      code: GOOGLE_AUTH_DISABLED,
+      message: "Google OAuth exchange not configured on this server",
+    });
+    return;
+  }
+
+  let body: GoogleExchangeBody = {};
+  try {
+    const raw = await readBody(req);
+    body = raw ? JSON.parse(raw) : {};
+  } catch {
+    sendJson(res, 400, { code: "BAD_BODY" });
+    return;
+  }
+
+  const idToken = typeof body.idToken === "string" ? body.idToken.trim() : "";
+  if (!idToken) {
+    sendJson(res, 400, { code: BAD_ID_TOKEN, message: "idToken is required" });
+    return;
+  }
+
+  let identity: GoogleUserIdentity;
+  try {
+    identity = await exchange.exchange(idToken);
+  } catch (err) {
+    if (!(err instanceof GoogleAuthError)) {
+      console.error("[auth/google] exchange failed:", (err as Error).message);
+    }
+    sendJson(res, err instanceof GoogleAuthError ? statusForGoogleAuthError(err) : 401, {
+      code: err instanceof GoogleAuthError ? err.code : GOOGLE_AUTH_FAILED,
+      message: err instanceof GoogleAuthError ? err.message : "Google id_token is not valid",
+    });
+    return;
+  }
+
+  // Best-effort user upsert — don't fail the sign-in on a DB error.
+  try {
+    await deps.persistence.userStore.upsert({
+      userId: identity.userId,
+      displayName: identity.displayName,
+      avatarUrl: identity.avatarUrl,
+      provider: "google.com",
+    });
+  } catch (err) {
+    console.error("[user_store] google upsert failed (non-fatal):", (err as Error).message);
+  }
+
+  const { token, expiresAt } = signSession({ userId: identity.userId });
+  sendJson(res, 201, {
+    sessionToken: token,
+    expiresAt,
+    userId: identity.userId,
+    displayName: identity.displayName,
+  });
+}
+
+function statusForGoogleAuthError(err: GoogleAuthError): number {
+  return err.code === GOOGLE_AUTH_DISABLED ? 503 : 401;
 }
 
 /** Expose helpers for tests. */
