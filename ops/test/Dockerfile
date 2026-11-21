@@ -21,7 +21,10 @@ RUN npm ci
 # Source for active JS workspaces.
 COPY be/shared-js/  shared-js/
 COPY be/backend/    backend/
-COPY specification/ specification/
+# Specs moved to docs/specification/ — the shared-js fixture test resolves
+# the fixtures at <container-root>/specification/..., so copy the new home
+# there to keep the path stable for the test suite.
+COPY docs/specification/ specification/
 
 # shared-js must be compiled to dist/ before the backend integration tests
 # run — backend imports from @match3/shared-js's compiled output.
