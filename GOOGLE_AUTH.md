@@ -58,6 +58,28 @@ Status: **backend exchange implemented; server-side credentials require setup** 
 - Flutter tests: `cd fe && flutter test test/services/local_auth_service_test.dart
   test/services/sso/google_sign_in_test.dart`.
 
+## Mobile setup (Android & iOS — deferred for later)
+
+When you are ready to enable Google Sign-In on Android and iOS:
+
+1. **Android OAuth Client ID** (Google Cloud Console → Credentials → Create OAuth client ID → **Android**):
+   - **Package name** (`applicationId` in `fe/android/app/build.gradle`): `com.example.shell`
+   - **SHA-256 signing certificate fingerprint**:
+     ```bash
+     keytool -list -v -keystore ~/.android/debug.keystore \
+       -alias androiddebugkey -storepass android -keypass android
+     ```
+     (For release builds, also add your release/Play App Signing SHA-256.)
+2. **iOS OAuth Client ID** (Google Cloud Console → Credentials → Create OAuth client ID → **iOS**):
+   - **Bundle ID** (`PRODUCT_BUNDLE_IDENTIFIER` in `fe/ios/Runner.xcodeproj/project.pbxproj`): `com.example.shell`
+   - Download `GoogleService-Info.plist` and add it to `fe/ios/Runner/` (and configure the reversed client ID URL scheme in `Info.plist`).
+3. **Backend environment**:
+   - Add the new platform client IDs to `GOOGLE_CLIENT_IDS` (comma-separated) alongside the Web client ID:
+     ```env
+     GOOGLE_CLIENT_ID=<web-client-id>.apps.googleusercontent.com
+     GOOGLE_CLIENT_IDS=<web-client-id>,<android-client-id>,<ios-client-id>
+     ```
+
 ## Related decisions
 
 - App sessions remain backend-issued (HS256 JWT via `LocalSessionSigner`);
